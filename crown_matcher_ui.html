@@ -1,0 +1,806 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crown Matcher</title>
+<style>
+:root {
+  color-scheme: dark;
+  --black: #000000;
+  --panel: #121214;
+  --raised: #1a1a1d;
+  --hover: #222226;
+  --line: #29292e;
+  --line-2: #3a3a40;
+  --text: #edebe6;
+  --text-2: #9b988f;
+  --text-3: #6a6862;
+  --gold: #b8975a;
+  --gold-hi: #d4b57c;
+  --gold-lo: #8f7443;
+  --ok: #7fae7b;
+  --review: #e08a3c;
+  --none: #c9584c;
+  --font: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; background: var(--black); color: var(--text); font: 13px/1.45 var(--font); }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 1px solid var(--gold-hi); outline-offset: 2px; }
+.num, .case, .fit, .count b, input[type=number] { font-variant-numeric: tabular-nums; }
+
+/* ---------- header */
+.bar { height: 52px; display: flex; align-items: center; justify-content: space-between; padding: 0 20px;
+  border-bottom: 1px solid var(--line); background: var(--black); }
+.brand { display: flex; align-items: center; gap: 14px; }
+.brand .mark { width: 2px; height: 18px; background: linear-gradient(var(--gold-hi), var(--gold-lo)); }
+.brand .name { font-size: 17px; font-weight: 300; letter-spacing: .02em; }
+.brand .org { color: var(--text-3); padding-left: 14px; border-left: 1px solid var(--line); }
+.conn { display: flex; align-items: center; gap: 8px; background: none; border: 1px solid transparent; border-radius: 3px;
+  padding: 5px 10px; color: var(--text-2); cursor: pointer; }
+.conn:hover { border-color: var(--line-2); color: var(--text); }
+.conn .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.conn.on .dot { background: var(--ok); }
+.conn.off .dot { background: var(--review); }
+
+/* ---------- layout */
+.app { display: grid; grid-template-columns: 340px minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); height: calc(100% - 52px); }
+@media (min-width: 961px) { html, body { overflow: hidden; } }
+.setup, .results { background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+.setup { border-right: 1px solid var(--line); }
+.results { border-left: 1px solid var(--line); }
+.scroll { overflow-y: auto; flex: 1; min-height: 0; position: relative; }
+.check, .seg label, .puck { position: relative; } /* keep visually hidden inputs inside their scroll area */
+
+section, details.adv { padding: 18px 20px 20px; border-bottom: 1px solid var(--line); }
+h2 { margin: 0 0 12px; font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+.field { margin-bottom: 12px; }
+.field:last-child { margin-bottom: 0; }
+label.lbl { display: block; color: var(--text-2); margin-bottom: 5px; }
+.hint { color: var(--text-3); font-size: 12px; margin: 5px 0 0; }
+.path { display: flex; gap: 6px; }
+input[type=text], input[type=password], input[type=number], input[type=date] {
+  width: 100%; height: 32px; padding: 0 9px; background: var(--raised); border: 1px solid var(--line-2);
+  border-radius: 3px; outline: none; min-width: 0; }
+input:focus { border-color: var(--gold); }
+input[type=number] { width: 84px; }
+
+.btn { height: 32px; padding: 0 12px; border: 1px solid var(--line-2); background: transparent; border-radius: 3px;
+  cursor: pointer; white-space: nowrap; }
+.btn:hover:not(:disabled) { background: var(--hover); border-color: #4a4a52; }
+.btn:disabled { opacity: .4; cursor: default; }
+.btn.sm { height: 26px; padding: 0 9px; font-size: 12px; }
+.btn.gold { border-color: var(--gold-lo); color: var(--gold-hi); }
+.btn.gold:hover:not(:disabled) { background: rgba(184,151,90,.08); border-color: var(--gold); }
+.primary { width: 100%; height: 42px; border: 0; border-radius: 3px; cursor: pointer; color: #000; font-weight: 600;
+  letter-spacing: .02em; background: linear-gradient(180deg, #c9aa6e 0%, #b0904f 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.25); }
+.primary:hover:not(:disabled) { background: linear-gradient(180deg, #d8ba7f 0%, #bd9c5a 100%); }
+.primary:disabled { background: #2a2a2e; color: var(--text-3); box-shadow: none; cursor: default; }
+
+/* checkmarks */
+.check { display: grid; grid-template-columns: 18px 1fr; gap: 10px; padding: 8px 0; cursor: pointer; }
+.check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.check .box { width: 16px; height: 16px; margin-top: 1px; border: 1px solid #55555c; border-radius: 3px; display: grid; place-items: center; }
+.check .box svg { width: 11px; height: 11px; opacity: 0; }
+.check input:checked + .box { border-color: var(--gold); }
+.check input:checked + .box svg { opacity: 1; }
+.check input:focus-visible + .box { outline: 1px solid var(--gold-hi); outline-offset: 2px; }
+.check b { font-weight: 500; display: block; }
+.check span.d { color: var(--text-3); font-size: 12px; }
+.warn { color: var(--review); font-size: 12px; margin: 6px 0 0; }
+.warn.info { color: var(--text-2); }
+
+/* date + pucks */
+.daterow { display: flex; gap: 6px; align-items: center; }
+.daterow input { flex: 1; }
+.step { width: 32px; padding: 0; }
+.pucks { margin-top: 10px; border: 1px solid var(--line); border-radius: 3px; max-height: 220px; overflow-y: auto; }
+.pucks:empty { display: none; }
+.puck { display: grid; grid-template-columns: 18px 1fr auto auto; gap: 10px; align-items: center; padding: 6px 10px;
+  border-bottom: 1px solid var(--line); cursor: pointer; }
+.puck:last-child { border-bottom: 0; }
+.puck:hover { background: var(--hover); }
+.puck .id { font-variant-numeric: tabular-nums; }
+.puck .meta { color: var(--text-3); font-size: 12px; }
+.puck .sh { color: var(--text-2); font-size: 12px; min-width: 34px; text-align: right; }
+.addrow { display: flex; gap: 6px; margin-top: 8px; }
+
+/* slider */
+.slider { margin: 4px 0 6px; }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 20px; background: transparent; cursor: pointer; }
+input[type=range]::-webkit-slider-runnable-track { height: 2px; border-radius: 1px;
+  background: linear-gradient(90deg, var(--gold) 0 var(--pct, 50%), var(--line-2) var(--pct, 50%) 100%); }
+input[type=range]::-moz-range-track { height: 2px; background: var(--line-2); }
+input[type=range]::-moz-range-progress { height: 2px; background: var(--gold); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -7px; border-radius: 50%;
+  background: var(--gold-hi); border: 3px solid #000; box-shadow: 0 0 0 1px var(--gold); }
+input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--gold-hi); border: 3px solid #000; box-shadow: 0 0 0 1px var(--gold); }
+.ends { display: flex; justify-content: space-between; color: var(--text-3); font-size: 12px; }
+.readout { margin: 10px 0 0; color: var(--text-2); }
+.readout em { font-style: normal; color: var(--text); }
+
+/* advanced */
+details.adv summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; }
+details.adv summary::-webkit-details-marker { display: none; }
+details.adv summary::after { content: "+"; color: var(--text-3); font-weight: 300; font-size: 16px; line-height: 1; }
+details.adv[open] summary::after { content: "–"; }
+details.adv[open] summary { margin-bottom: 14px; }
+.seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: 3px; overflow: hidden; }
+.seg label { padding: 5px 11px; cursor: pointer; color: var(--text-2); border-right: 1px solid var(--line-2); }
+.seg label:last-child { border-right: 0; }
+.seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.seg label:has(input:checked) { background: var(--raised); color: var(--gold-hi); }
+.seg label:has(input:focus-visible) { outline: 1px solid var(--gold-hi); outline-offset: -2px; }
+.grid2 { display: grid; grid-template-columns: auto auto; gap: 8px 14px; align-items: center; justify-content: start; }
+.grid2 span { color: var(--text-2); }
+
+/* run bar */
+.runbar { padding: 16px 20px 18px; border-top: 1px solid var(--line); background: var(--panel); }
+.progress { height: 2px; background: var(--line); margin-top: 12px; overflow: hidden; visibility: hidden; }
+.progress.show { visibility: visible; }
+.progress div { height: 100%; width: 0; background: var(--gold); transition: width .3s; }
+#stage { margin: 8px 0 0; min-height: 18px; color: var(--text-2); font-size: 12px; }
+#stage.err { color: var(--none); }
+
+/* ---------- viewer */
+.stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--black); }
+.viewer { position: relative; flex: 1; overflow: hidden; cursor: grab; min-height: 0; }
+.viewer.drag { cursor: grabbing; }
+.viewer.dropping::after { content: ""; position: absolute; inset: 14px; border: 1px dashed var(--gold); pointer-events: none; }
+.canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.canvas.anim { transition: transform .35s ease; }
+.canvas img { display: block; user-select: none; -webkit-user-drag: none; }
+.canvas svg { position: absolute; inset: 0; overflow: visible; }
+.halo { fill: none; stroke: #000; stroke-width: 5; stroke-opacity: .8; vector-effect: non-scaling-stroke; pointer-events: none; stroke-linejoin: round; }
+.halo.sel { stroke-width: 5; }
+.halo.dim { stroke-opacity: .3; }
+.crown { fill: rgba(0,0,0,.001); stroke-width: 2; vector-effect: non-scaling-stroke; cursor: pointer; stroke-linejoin: round; }
+.crown.ok, .crown.confirmed { stroke: var(--ok); }
+.crown.review { stroke: var(--review); }
+.crown.none { stroke: var(--none); }
+.crown.sel { stroke: var(--gold-hi); stroke-width: 3; }
+.crown.dim { opacity: .35; }
+.tag { fill: var(--text); paint-order: stroke; stroke: #000; stroke-width: 3px; stroke-linejoin: round; pointer-events: none;
+  font-family: var(--font); font-variant-numeric: tabular-nums; }
+.tag.review { fill: var(--review); }
+.tag.none { fill: var(--none); }
+.tag.sel { fill: var(--gold-hi); }
+.empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; color: var(--text-2); pointer-events: none; padding: 24px; }
+.empty .frame { border: 1px dashed var(--line-2); padding: 34px 44px; max-width: 440px; }
+.empty p { margin: 0; }
+.empty p + p { margin-top: 8px; color: var(--text-3); font-size: 12px; }
+.viewtools { position: absolute; right: 14px; bottom: 14px; display: flex; gap: 4px; }
+.viewtools .btn { background: rgba(18,18,20,.9); width: 32px; padding: 0; }
+.viewtools .btn.wide { width: auto; padding: 0 10px; }
+
+.activity { border-top: 1px solid var(--line); background: var(--panel); }
+.acthead { width: 100%; height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 16px; background: none; border: 0;
+  color: var(--text-2); cursor: pointer; text-align: left; }
+.acthead:hover { color: var(--text); }
+.badge { color: var(--review); }
+.actbody { display: none; max-height: 190px; overflow-y: auto; padding: 0 16px 12px; }
+.activity.open .actbody { display: block; }
+#notes { list-style: none; margin: 0 0 8px; padding: 0; color: var(--review); font-size: 12px; }
+#notes li { padding: 2px 0; }
+#log { margin: 0; color: var(--text-3); font: 12px/1.5 var(--font); white-space: pre-wrap; }
+
+/* ---------- results */
+.summary { padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 0 -8px; }
+.count { border: 1px solid transparent; background: none; text-align: left; padding: 6px 8px; border-radius: 3px; cursor: pointer; }
+.count:hover { background: var(--hover); }
+.count.on { border-color: var(--line-2); }
+.count b { display: block; font-size: 22px; font-weight: 300; line-height: 1.1; }
+.count span { color: var(--text-2); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.sw { width: 8px; height: 8px; border-radius: 2px; flex: none; display: inline-block; }
+.sw.ok, .sw.confirmed { background: var(--ok); } .sw.review { background: var(--review); } .sw.none { background: var(--none); }
+.sumtools { display: flex; gap: 6px; margin-top: 14px; }
+.sumtools .btn { flex: 1; }
+
+.list { flex: 1; overflow-y: auto; min-height: 0; }
+.listhead, .row { display: grid; grid-template-columns: 12px 30px 1fr 44px 46px; gap: 8px; align-items: center; padding: 0 20px; }
+.listhead { height: 30px; color: var(--text-3); font-size: 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+.row { height: 34px; width: 100%; border: 0; border-left: 2px solid transparent; background: none; text-align: left; cursor: pointer; padding-left: 18px; }
+.row:hover { background: var(--hover); }
+.row.sel { background: var(--raised); border-left-color: var(--gold); }
+.row .num { color: var(--text-3); }
+.row .case { font-size: 14px; }
+.row .case.q { color: var(--text-3); }
+.row .shade, .row .fit { color: var(--text-2); text-align: right; }
+.listempty { padding: 28px 20px; color: var(--text-3); }
+
+.detail { border-top: 1px solid var(--line); padding: 16px 20px 18px; max-height: 52%; overflow-y: auto; }
+.detail:empty { display: none; }
+.detail h3 { margin: 0; font-size: 15px; font-weight: 600; display: flex; justify-content: space-between; align-items: baseline; }
+.detail h3 small { font-size: 12px; font-weight: 400; color: var(--text-2); }
+.detail .st { margin: 2px 0 12px; font-size: 12px; }
+.detail .st.ok, .detail .st.confirmed { color: var(--ok); } .detail .st.review { color: var(--review); } .detail .st.none { color: var(--none); }
+dl.kv { display: grid; grid-template-columns: 92px 1fr; gap: 4px 10px; margin: 0 0 14px; }
+dl.kv dt { color: var(--text-3); }
+dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+dl.kv dd.big { font-size: 18px; font-weight: 300; font-variant-numeric: tabular-nums; }
+h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.cands { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--line); border-radius: 3px; }
+.cand { display: grid; grid-template-columns: 1fr 40px 44px auto; gap: 8px; align-items: center; padding: 6px 8px 6px 10px; border-bottom: 1px solid var(--line); }
+.cand:last-child { border-bottom: 0; }
+.cand.cur { background: var(--raised); }
+.cand .case { font-variant-numeric: tabular-nums; }
+.cand .case small { display: block; color: var(--text-3); font-size: 11px; }
+.cand .shade, .cand .fit { color: var(--text-2); text-align: right; font-size: 12px; }
+.actions { display: flex; gap: 6px; }
+.actions .btn { flex: 1; }
+.keys { color: var(--text-3); font-size: 12px; margin: 10px 0 0; }
+kbd { font: inherit; border: 1px solid var(--line-2); border-radius: 3px; padding: 0 4px; color: var(--text-2); }
+
+/* ---------- dialogs + toast */
+dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line-2); border-radius: 4px; padding: 0; width: min(460px, 92vw); }
+dialog::backdrop { background: rgba(0,0,0,.6); }
+.dlg { padding: 20px 22px; }
+.dlg h2 { font-size: 15px; margin-bottom: 4px; }
+.dlg .lead { color: var(--text-2); margin: 0 0 16px; }
+.dlgfoot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); }
+.dlgfoot .msg { margin-right: auto; align-self: center; font-size: 12px; color: var(--text-2); }
+.dlgfoot .msg.ok { color: var(--ok); } .dlgfoot .msg.err { color: var(--none); }
+.btn.solid { background: var(--gold); border-color: var(--gold); color: #000; font-weight: 600; }
+.btn.solid:hover:not(:disabled) { background: var(--gold-hi); border-color: var(--gold-hi); }
+.fs { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 3px; height: 300px; overflow-y: auto; }
+.fs li button { width: 100%; text-align: left; background: none; border: 0; padding: 6px 10px; cursor: pointer; display: flex; gap: 8px; }
+.fs li button:hover { background: var(--hover); }
+.fs .k { color: var(--text-3); width: 14px; }
+.fspath { color: var(--text-2); font-size: 12px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--raised); border: 1px solid var(--line-2);
+  border-left: 2px solid var(--gold); padding: 10px 14px; border-radius: 3px; display: none; gap: 12px; align-items: center; z-index: 10; max-width: 80vw; }
+.toast.show { display: flex; }
+
+@media (max-width: 1280px) { .app { grid-template-columns: 300px minmax(0, 1fr) 330px; } }
+@media (max-width: 960px) {
+  .app { grid-template-columns: 1fr; height: auto; }
+  .setup, .results { border: 0; } .viewer { height: 60vh; flex: none; }
+}
+@media (prefers-reduced-motion: reduce) { .canvas.anim, .progress div { transition: none; } }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="mark" aria-hidden="true"></span><span class="name">Crown Matcher</span><span class="org">PanAm Dental Laboratory</span></div>
+  <button class="conn" id="connBtn" type="button"><span class="dot"></span><span id="connText">Oqcam</span></button>
+</header>
+
+<div class="app">
+  <aside class="setup" aria-label="Setup">
+    <div class="scroll">
+      <section>
+        <h2>Files</h2>
+        <div class="field">
+          <label class="lbl" for="photo">Photo</label>
+          <div class="path"><input type="text" id="photo" data-key="photo" spellcheck="false"><button class="btn" type="button" data-browse="photo" data-kind="file">Browse</button></div>
+          <p class="hint">A photo, or a folder to use its newest photo. You can also drop a photo on the viewer.</p>
+        </div>
+        <div class="field">
+          <label class="lbl" for="stl_dir">STL folder</label>
+          <div class="path"><input type="text" id="stl_dir" data-key="stl_dir" spellcheck="false"><button class="btn" type="button" data-browse="stl_dir" data-kind="folder">Browse</button></div>
+        </div>
+        <div class="field">
+          <label class="lbl" for="stl_dir2">Second STL folder (optional)</label>
+          <div class="path"><input type="text" id="stl_dir2" data-key="stl_dir2" spellcheck="false" placeholder="Z:\Core Files Alpha\Milled Cases"><button class="btn" type="button" data-browse="stl_dir2" data-kind="folder">Browse</button></div>
+          <p class="hint">Use this if yesterday's files have already moved out of the STL folder.</p>
+        </div>
+        <div class="field">
+          <label class="lbl" for="out_dir">Output folder</label>
+          <div class="path"><input type="text" id="out_dir" data-key="out_dir" spellcheck="false"><button class="btn" type="button" data-browse="out_dir" data-kind="folder">Browse</button></div>
+          <p class="hint">Each run gets its own dated folder here.</p>
+        </div>
+      </section>
+
+      <section>
+        <h2>Verify with</h2>
+        <label class="check"><input type="checkbox" id="use_shape" data-key="use_shape"><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="#d4b57c" stroke-width="1.8"/></svg></span>
+          <span><b>STL shape</b><span class="d">Compare each crown's outline with the design files.</span></span></label>
+        <label class="check"><input type="checkbox" id="use_shade" data-key="use_shade"><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="#d4b57c" stroke-width="1.8"/></svg></span>
+          <span><b>Shade</b><span class="d">Use the zirconia shade to tell look-alike crowns apart.</span></span></label>
+        <label class="check"><input type="checkbox" id="use_oqcam" data-key="use_oqcam"><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="#d4b57c" stroke-width="1.8"/></svg></span>
+          <span><b>Oqcam reports</b><span class="d">Only consider parts milled on the chosen day, and check each file against Oqcam.</span></span></label>
+        <p class="warn" id="checkWarn" hidden></p>
+      </section>
+
+      <section id="daySec">
+        <h2>Milling day</h2>
+        <div class="daterow">
+          <button class="btn step" type="button" id="dayPrev" aria-label="Previous day">‹</button>
+          <input type="date" id="mill_date" aria-label="Milling day">
+          <button class="btn step" type="button" id="dayNext" aria-label="Next day">›</button>
+          <button class="btn gold" type="button" id="loadPucks">Load pucks</button>
+        </div>
+        <p class="hint" id="puckHint">Crowns out of the oven today were milled yesterday. Load the pucks to leave out any that aren't in this oven run.</p>
+        <div class="pucks" id="pucks" role="group" aria-label="Pucks"></div>
+        <div class="addrow"><input type="text" id="addPuck" placeholder="Add a puck, e.g. N-001-5460" spellcheck="false"><button class="btn" type="button" id="addPuckBtn">Add</button></div>
+      </section>
+
+      <section>
+        <h2>Sensitivity</h2>
+        <div class="slider"><input type="range" id="sensitivity" data-key="sensitivity" min="0" max="100" step="5" aria-describedby="readout"></div>
+        <div class="ends"><span>Strict</span><span>Lenient</span></div>
+        <p class="readout" id="readout"></p>
+      </section>
+
+      <details class="adv">
+        <summary>Advanced</summary>
+        <div class="field">
+          <label class="lbl">Background</label>
+          <div class="seg"><label><input type="radio" name="background" value="plain">Matte mat</label><label><input type="radio" name="background" value="carbon">Carbon-fibre board</label></div>
+        </div>
+        <div class="field">
+          <label class="lbl">Scale</label>
+          <div class="seg"><label><input type="radio" name="scale_mode" value="mat">Marker mat</label><label><input type="radio" name="scale_mode" value="fixed">Fixed</label></div>
+          <p class="hint" id="scaleHint"></p>
+        </div>
+        <div class="field" id="matDims">
+          <div class="grid2">
+            <span>Mat width, mm</span><input type="number" id="mat_w" data-key="mat_w" step="1">
+            <span>Mat height, mm</span><input type="number" id="mat_h" data-key="mat_h" step="1">
+            <span>Marker size, mm</span><input type="number" id="marker" data-key="marker" step="0.5">
+            <span>Marker inset, mm</span><input type="number" id="margin" data-key="margin" step="0.5">
+          </div>
+        </div>
+        <div class="field" id="ppmRow" hidden>
+          <div class="grid2"><span>Pixels per mm</span><input type="number" id="px_per_mm" data-key="px_per_mm" step="0.1"></div>
+        </div>
+      </details>
+    </div>
+    <div class="runbar">
+      <button class="primary" id="runBtn" type="button">Match crowns</button>
+      <div class="progress" id="prog"><div id="progFill"></div></div>
+      <p id="stage" role="status"></p>
+    </div>
+  </aside>
+
+  <main class="stage">
+    <div class="viewer" id="viewer" tabindex="-1">
+      <div class="canvas" id="canvas"><img id="photoImg" alt="" hidden><svg id="overlay" aria-label="Crowns"></svg></div>
+      <div class="empty" id="empty"><div class="frame">
+        <p>Drop a photo here, or choose one under Files. Then press Match crowns.</p>
+        <p>Lay the crowns on the marker mat without touching, and shoot straight down with all four markers in view.</p>
+      </div></div>
+      <div class="viewtools" id="viewtools" hidden>
+        <button class="btn" type="button" id="zoomOut" aria-label="Zoom out">−</button>
+        <button class="btn" type="button" id="zoomIn" aria-label="Zoom in">+</button>
+        <button class="btn wide" type="button" id="fitBtn">Fit</button>
+      </div>
+    </div>
+    <div class="activity" id="activity">
+      <button class="acthead" type="button" id="actHead">Activity <span class="badge" id="noteCount"></span></button>
+      <div class="actbody"><ul id="notes"></ul><pre id="log"></pre></div>
+    </div>
+  </main>
+
+  <aside class="results" aria-label="Results">
+    <div class="summary">
+      <div class="counts">
+        <button class="count" type="button" data-filter="matched"><b id="nOk">–</b><span><i class="sw ok"></i>Matched</span></button>
+        <button class="count" type="button" data-filter="review"><b id="nRev">–</b><span><i class="sw review"></i>To review</span></button>
+        <button class="count" type="button" data-filter="none"><b id="nNone">–</b><span><i class="sw none"></i>No match</span></button>
+      </div>
+      <div class="sumtools">
+        <button class="btn" type="button" id="exportBtn" disabled>Save results</button>
+        <button class="btn" type="button" id="openBtn" disabled>Open folder</button>
+      </div>
+    </div>
+    <div class="list" id="list"><div class="listempty">Results appear here after a run.</div></div>
+    <div class="detail" id="detail"></div>
+  </aside>
+</div>
+
+<dialog id="oqDlg">
+  <form method="dialog">
+    <div class="dlg">
+      <h2>Oqcam settings</h2>
+      <p class="lead">Use the API client ID and secret from the Oqcam team. A normal Oqcam login won't work here.</p>
+      <div class="field"><label class="lbl" for="oqBase">API address</label><input type="text" id="oqBase" spellcheck="false"></div>
+      <div class="field"><label class="lbl" for="oqId">Client ID</label><input type="text" id="oqId" spellcheck="false" autocomplete="off"></div>
+      <div class="field"><label class="lbl" for="oqSecret">Client secret</label><input type="password" id="oqSecret" autocomplete="new-password"></div>
+      <p class="hint">Saved on this PC only, in your user profile. Leave a field empty to keep what's saved.</p>
+    </div>
+    <div class="dlgfoot"><span class="msg" id="oqMsg"></span>
+      <button class="btn" type="button" id="oqTest">Test connection</button>
+      <button class="btn" value="cancel">Close</button>
+      <button class="btn solid" type="button" id="oqSave">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="fsDlg">
+  <form method="dialog">
+    <div class="dlg">
+      <h2 id="fsTitle">Choose a folder</h2>
+      <p class="fspath" id="fsPath"></p>
+      <ul class="fs" id="fsList"></ul>
+    </div>
+    <div class="dlgfoot"><button class="btn" value="cancel">Cancel</button><button class="btn solid" type="button" id="fsUse">Use this folder</button></div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status"><span id="toastText"></span><button class="btn sm" type="button" id="toastBtn" hidden></button></div>
+
+<script>
+"use strict";
+const TOKEN = "__CM_TOKEN__";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(path, body, opts = {}) {
+  const r = await fetch(path, {method: body === undefined ? "GET" : "POST",
+    headers: {"X-CM-Token": TOKEN, ...(body !== undefined && !opts.raw ? {"Content-Type": "application/json"} : {}), ...(opts.headers || {})},
+    body: body === undefined ? undefined : (opts.raw ? body : JSON.stringify(body))});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `Request failed (${r.status})`);
+  return data;
+}
+
+const S = {settings: {}, pucks: null, selected: new Set(), added: [], result: null, filter: "all", sel: null,
+           view: {x: 0, y: 0, k: 1}, logLen: 0, polling: null};
+
+/* ---------- settings */
+function thresholds(s) {
+  s = Math.min(Math.max(+s, 0), 100);
+  const lerp = (a, b, c) => s <= 50 ? a + (b - a) * s / 50 : b + (c - b) * (s - 50) / 50;
+  return {iou: +lerp(0.90, 0.80, 0.70).toFixed(3), margin: +lerp(0.10, 0.04, 0.01).toFixed(3)};
+}
+let saveTimer;
+function saveSettings() { clearTimeout(saveTimer); saveTimer = setTimeout(() => api("/api/settings", S.settings).catch(() => {}), 400); }
+function readField(el) { return el.type === "checkbox" ? el.checked : el.type === "number" || el.type === "range" ? +el.value : el.value; }
+
+async function loadSettings() {
+  S.settings = await api("/api/settings");
+  for (const el of $$("[data-key]")) {
+    const v = S.settings[el.dataset.key];
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v ?? "";
+  }
+  for (const name of ["background", "scale_mode"])
+    for (const r of $$(`input[name=${name}]`)) r.checked = r.value === S.settings[name];
+  $("#mill_date").value = S.settings.mill_date;
+  delete S.settings.mill_date;
+  refreshUI();
+}
+for (const el of $$("[data-key]")) el.addEventListener("input", () => { S.settings[el.dataset.key] = readField(el); refreshUI(); saveSettings(); });
+for (const r of $$("input[name=background], input[name=scale_mode]")) r.addEventListener("change", () => { S.settings[r.name] = r.value; refreshUI(); saveSettings(); });
+
+function refreshUI() {
+  const st = S.settings;
+  $("#daySec").hidden = !st.use_oqcam;
+  const warn = $("#checkWarn");
+  warn.hidden = true; warn.className = "warn info";
+  if (!st.use_shape && !st.use_shade) { warn.textContent = "Turn on STL shape or Shade. At least one is needed to identify crowns."; warn.className = "warn"; warn.hidden = false; }
+  else if (!st.use_shape) { warn.textContent = "Shade only: crowns are grouped by shade and you pick each case. It uses shade colours saved from an earlier full run."; warn.hidden = false; }
+  else if (!st.use_oqcam) { warn.textContent = "Every STL file in the folders is a candidate, so matching is slower and less certain."; warn.hidden = false; }
+  const sl = $("#sensitivity");
+  sl.style.setProperty("--pct", `${sl.value}%`);
+  const th = thresholds(sl.value);
+  let txt = `Auto-accept when the outline fit is at least <em>${Math.round(th.iou * 100)}%</em> and it leads the next case by <em>${Math.round(th.margin * 100)}</em> points.`;
+  if (S.result && S.result.mode === "shape") { const c = counts(); txt += ` With this setting: ${c.matched} matched, ${c.review} to review.`; }
+  $("#readout").innerHTML = txt;
+  $("#matDims").hidden = st.scale_mode !== "mat";
+  $("#ppmRow").hidden = st.scale_mode !== "fixed";
+  $("#scaleHint").textContent = st.scale_mode === "mat" ? "Reads the four corner markers to correct size and camera tilt." : "Only for a fixed overhead camera that never moves.";
+  $("#runBtn").disabled = (!st.use_shape && !st.use_shade) || S.polling !== null;
+  if (S.result) { renderOverlay(); renderList(); renderDetail(); }
+}
+
+/* ---------- browse */
+for (const b of $$("[data-browse]")) b.addEventListener("click", async () => {
+  const input = $("#" + b.dataset.browse), kind = b.dataset.kind;
+  b.disabled = true;
+  try {
+    const r = await api("/api/browse", {kind, initial: input.value});
+    if (!r.available) return openFs(input, kind);
+    if (r.path) { input.value = r.path; input.dispatchEvent(new Event("input")); }
+  } catch (e) { toast(e.message); } finally { b.disabled = false; }
+});
+let fsTarget = null, fsKind = "folder", fsCur = "";
+async function openFs(input, kind) {
+  fsTarget = input; fsKind = kind;
+  $("#fsTitle").textContent = kind === "file" ? "Choose a photo" : "Choose a folder";
+  $("#fsUse").textContent = kind === "file" ? "Use newest photo in this folder" : "Use this folder";
+  const start = input.value ? (kind === "file" && /\.\w{3,4}$/.test(input.value) ? input.value.replace(/[\\/][^\\/]*$/, "") : input.value) : "";
+  await fsGo(start).catch(() => fsGo(""));
+  $("#fsDlg").showModal();
+}
+async function fsGo(path) {
+  const r = await api(`/api/listdir?path=${encodeURIComponent(path)}&files=${fsKind === "file" ? 1 : 0}`);
+  fsCur = r.path;
+  $("#fsPath").textContent = r.path || "This PC";
+  const sep = r.path.includes("\\") || /^[A-Z]:/.test(r.path) ? "\\" : "/";
+  const join = n => !r.path ? n : (r.path.endsWith(sep) ? r.path + n : r.path + sep + n);
+  const items = [];
+  if (r.parent !== null && r.parent !== undefined) items.push(`<li><button type="button" data-dir="${esc(r.parent)}"><span class="k">↑</span>Up one level</button></li>`);
+  for (const d of r.dirs) items.push(`<li><button type="button" data-dir="${esc(join(d))}"><span class="k">▸</span>${esc(d)}</button></li>`);
+  for (const f of r.files) items.push(`<li><button type="button" data-file="${esc(join(f))}"><span class="k"></span>${esc(f)}</button></li>`);
+  $("#fsList").innerHTML = items.join("") || `<li class="listempty">Empty folder</li>`;
+  $("#fsUse").disabled = !r.path;
+}
+$("#fsList").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.dir !== undefined) fsGo(b.dataset.dir).catch(err => toast(err.message));
+  else { fsTarget.value = b.dataset.file; fsTarget.dispatchEvent(new Event("input")); $("#fsDlg").close(); }
+});
+$("#fsUse").addEventListener("click", () => { fsTarget.value = fsCur; fsTarget.dispatchEvent(new Event("input")); $("#fsDlg").close(); });
+
+/* ---------- Oqcam */
+async function refreshConn() {
+  try {
+    const s = await api("/api/oqcam/status");
+    $("#connBtn").className = "conn " + (s.configured ? "on" : "off");
+    $("#connText").textContent = s.configured ? "Oqcam ready" : "Set up Oqcam";
+    $("#oqBase").value = s.base_url; $("#oqId").placeholder = s.client_id || "";
+  } catch { /* offline */ }
+}
+$("#connBtn").addEventListener("click", () => { $("#oqMsg").textContent = ""; $("#oqDlg").showModal(); });
+async function saveCreds() {
+  await api("/api/oqcam/credentials", {base_url: $("#oqBase").value.trim(), client_id: $("#oqId").value.trim(), client_secret: $("#oqSecret").value});
+  $("#oqSecret").value = ""; $("#oqId").value = "";
+  await refreshConn();
+}
+$("#oqSave").addEventListener("click", async () => {
+  try { await saveCreds(); $("#oqMsg").className = "msg ok"; $("#oqMsg").textContent = "Saved"; } catch (e) { $("#oqMsg").className = "msg err"; $("#oqMsg").textContent = e.message; }
+});
+$("#oqTest").addEventListener("click", async () => {
+  const m = $("#oqMsg"); m.className = "msg"; m.textContent = "Connecting…";
+  try { if ($("#oqId").value || $("#oqSecret").value) await saveCreds(); await api("/api/oqcam/test", {}); m.className = "msg ok"; m.textContent = "Connected"; }
+  catch (e) { m.className = "msg err"; m.textContent = e.message; }
+});
+
+/* ---------- milling day + pucks */
+function shiftDay(n) {
+  const d = new Date($("#mill_date").value + "T12:00:00"); d.setDate(d.getDate() + n);
+  $("#mill_date").value = d.toISOString().slice(0, 10); clearPucks();
+}
+$("#dayPrev").addEventListener("click", () => shiftDay(-1));
+$("#dayNext").addEventListener("click", () => shiftDay(1));
+$("#mill_date").addEventListener("change", clearPucks);
+function clearPucks() { S.pucks = null; S.selected.clear(); $("#pucks").innerHTML = ""; $("#puckHint").textContent = "All pucks approved on this day will be used. Load the pucks to leave some out."; }
+$("#loadPucks").addEventListener("click", async () => {
+  const b = $("#loadPucks"); b.disabled = true; b.textContent = "Loading…";
+  try {
+    const r = await api("/api/pucks", {date: $("#mill_date").value});
+    S.pucks = r.pucks; S.selected = new Set(r.pucks.map(p => p.id));
+    renderPucks();
+    $("#puckHint").textContent = r.pucks.length
+      ? `${r.pucks.length} pucks approved on this day.` + (r.newer ? " Pucks approved later are not listed; add one below if it was milled this day." : "")
+      : "No pucks were approved on this day. Pick another day or add pucks below.";
+  } catch (e) { toast(e.message); } finally { b.disabled = false; b.textContent = "Load pucks"; }
+});
+function renderPucks() {
+  const rows = (S.pucks || []).map(p => `<label class="puck"><span class="check" style="padding:0"><input type="checkbox" data-puck="${esc(p.id)}" ${S.selected.has(p.id) ? "checked" : ""}><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="#d4b57c" stroke-width="1.8"/></svg></span></span>
+      <span class="id">${esc(p.id)}</span><span class="meta">${esc(p.time)}, ${p.parts} ${p.parts === 1 ? "part" : "parts"}</span><span class="sh">${esc(p.shades.join(" "))}</span></label>`);
+  for (const id of S.added) rows.push(`<label class="puck"><span></span><span class="id">${esc(id)}</span><span class="meta">added</span><button class="btn sm" type="button" data-unadd="${esc(id)}">Remove</button></label>`);
+  $("#pucks").innerHTML = rows.join("");
+}
+$("#pucks").addEventListener("change", e => { const id = e.target.dataset.puck; if (!id) return; e.target.checked ? S.selected.add(id) : S.selected.delete(id); });
+$("#pucks").addEventListener("click", e => { const id = e.target.dataset.unadd; if (id) { e.preventDefault(); S.added = S.added.filter(x => x !== id); renderPucks(); } });
+function addPuck() {
+  const v = $("#addPuck").value.trim(); if (!v) return;
+  const m = v.match(/N-\d{3}-\d{4}/) || v.match(/urn:oqcam:[^\s"'/?#&]+/);
+  if (!m) return toast("That doesn't look like a puck ID. Use the form N-001-5460.");
+  if (!S.added.includes(m[0])) S.added.push(m[0]);
+  $("#addPuck").value = ""; renderPucks();
+}
+$("#addPuckBtn").addEventListener("click", addPuck);
+$("#addPuck").addEventListener("keydown", e => { if (e.key === "Enter") addPuck(); });
+
+/* ---------- run */
+$("#runBtn").addEventListener("click", async () => {
+  const st = $("#stage"); st.className = ""; st.textContent = "Starting…";
+  try {
+    await api("/api/run", {settings: {...S.settings, mill_date: $("#mill_date").value},
+      selected: S.pucks ? [...S.selected] : null, added: S.added});
+    S.logLen = 0; $("#log").textContent = ""; $("#notes").innerHTML = ""; $("#noteCount").textContent = "";
+    $("#prog").classList.add("show"); $("#runBtn").textContent = "Matching…";
+    S.polling = setInterval(poll, 400); refreshUI();
+  } catch (e) { st.className = "err"; st.textContent = e.message; }
+});
+async function poll() {
+  let j;
+  try { j = await api(`/api/job?since=${S.logLen}`); } catch { return; }
+  if (j.log.length) { $("#log").textContent += j.log.join("\n") + "\n"; S.logLen = j.log_len; $("#log").parentElement.scrollTop = 1e9; }
+  $("#progFill").style.width = `${Math.round(j.progress * 100)}%`;
+  $("#stage").textContent = j.stage;
+  if (j.state === "running") return;
+  clearInterval(S.polling); S.polling = null;
+  $("#runBtn").textContent = "Match crowns"; $("#prog").classList.remove("show");
+  $("#notes").innerHTML = j.notes.map(n => `<li>${esc(n)}</li>`).join("");
+  $("#noteCount").textContent = j.notes.length ? `${j.notes.length} ${j.notes.length === 1 ? "note" : "notes"} on the STL files` : "";
+  if (j.notes.length) $("#activity").classList.add("open");
+  if (j.state === "error") { $("#stage").className = "err"; $("#stage").textContent = j.error; $("#activity").classList.add("open"); refreshUI(); return; }
+  S.result = await api("/api/result");
+  S.sel = null; S.filter = "all";
+  const img = $("#photoImg");
+  img.onload = () => { fit(false); };
+  img.src = `/api/image?t=${encodeURIComponent(TOKEN)}&v=${j.version}`;
+  img.hidden = false; $("#empty").hidden = true; $("#viewtools").hidden = false;
+  img.width = S.result.image.w; img.height = S.result.image.h;
+  $("#overlay").setAttribute("width", S.result.image.w); $("#overlay").setAttribute("height", S.result.image.h);
+  $("#exportBtn").disabled = false; $("#openBtn").disabled = false;
+  const c = counts();
+  $("#stage").textContent = `${S.result.crowns.length} crowns, ${S.result.candidates} candidate parts.`;
+  refreshUI();
+  if (c.review) toast(`${c.review} ${c.review === 1 ? "crown needs" : "crowns need"} review. Select one to see its candidates.`);
+}
+
+/* ---------- status + counts */
+function statusOf(c) {
+  if (c.decision === "confirmed") return "confirmed";
+  if (c.decision === "none") return "none";
+  if (S.result.mode === "shade") return c.status === "SHADE GROUP" ? "review" : "none";
+  if (c.status === "UNMATCHED" || c.status === "NO MATCH") return "none";
+  const th = thresholds(S.settings.sensitivity);
+  return c.iou >= th.iou && c.margin >= th.margin ? "ok" : "review";
+}
+function counts() {
+  const c = {matched: 0, review: 0, none: 0};
+  for (const x of S.result.crowns) { const s = statusOf(x); c[s === "ok" || s === "confirmed" ? "matched" : s]++; }
+  return c;
+}
+const STATUS_TEXT = {ok: "Matched automatically", confirmed: "Confirmed by you", review: "Needs review", none: "No match"};
+
+/* ---------- viewer */
+const viewer = $("#viewer"), canvas = $("#canvas");
+function applyView(anim) {
+  canvas.classList.toggle("anim", !!anim);
+  canvas.style.transform = `translate(${S.view.x}px, ${S.view.y}px) scale(${S.view.k})`;
+  const fs = 13 / S.view.k;
+  for (const t of $$(".tag", $("#overlay"))) t.setAttribute("font-size", fs.toFixed(2));
+}
+function fit(anim = true) {
+  if (!S.result) return;
+  const {w, h} = S.result.image, vw = viewer.clientWidth, vh = viewer.clientHeight;
+  const k = Math.min(vw / w, vh / h) * 0.96;
+  S.view = {k, x: (vw - w * k) / 2, y: (vh - h * k) / 2}; applyView(anim);
+}
+function zoomAt(f, cx, cy, anim) {
+  const k = Math.min(Math.max(S.view.k * f, 0.05), 8);
+  S.view.x = cx - (cx - S.view.x) * k / S.view.k; S.view.y = cy - (cy - S.view.y) * k / S.view.k; S.view.k = k; applyView(anim);
+}
+function focusCrown(c) {
+  const [x, y, w, h] = c.bbox, vw = viewer.clientWidth, vh = viewer.clientHeight;
+  const k = Math.min(vw / (w * 6), vh / (h * 6), 6);
+  S.view = {k, x: vw / 2 - (x + w / 2) * k, y: vh / 2 - (y + h / 2) * k}; applyView(true);
+}
+viewer.addEventListener("wheel", e => { if (!S.result) return; e.preventDefault(); const r = viewer.getBoundingClientRect(); zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left, e.clientY - r.top); }, {passive: false});
+let drag = null;
+viewer.addEventListener("pointerdown", e => { if (!S.result || e.target.classList.contains("crown")) return; drag = {x: e.clientX, y: e.clientY, vx: S.view.x, vy: S.view.y, moved: false}; viewer.classList.add("drag"); viewer.setPointerCapture(e.pointerId); });
+viewer.addEventListener("pointermove", e => { if (!drag) return; S.view.x = drag.vx + e.clientX - drag.x; S.view.y = drag.vy + e.clientY - drag.y; drag.moved = true; applyView(false); });
+viewer.addEventListener("pointerup", () => { drag = null; viewer.classList.remove("drag"); });
+viewer.addEventListener("dblclick", () => fit());
+$("#fitBtn").addEventListener("click", () => fit());
+$("#zoomIn").addEventListener("click", () => zoomAt(1.4, viewer.clientWidth / 2, viewer.clientHeight / 2, true));
+$("#zoomOut").addEventListener("click", () => zoomAt(1 / 1.4, viewer.clientWidth / 2, viewer.clientHeight / 2, true));
+window.addEventListener("resize", () => S.result && fit(false));
+
+function renderOverlay() {
+  const svg = $("#overlay"), parts = [];
+  for (const c of S.result.crowns) {
+    const s = statusOf(c), sel = S.sel === c.det, vis = inFilter(c);
+    const pts = c.poly.map(p => p.join(",")).join(" ");
+    parts.push(`<polygon class="halo${sel ? " sel" : ""}${vis ? "" : " dim"}" points="${pts}"/>`);
+    parts.push(`<polygon class="crown ${s}${sel ? " sel" : ""}${vis ? "" : " dim"}" data-det="${c.det}" points="${pts}"/>`);
+    const label = c.case || (s === "review" && S.result.mode === "shade" ? c.shade : "?");
+    const [x, y, w, h] = c.bbox;
+    parts.push(`<text class="tag ${s}${sel ? " sel" : ""}" x="${(x + w / 2).toFixed(1)}" y="${(y + h + 4).toFixed(1)}" text-anchor="middle" dominant-baseline="hanging">${esc(label)}</text>`);
+  }
+  svg.innerHTML = parts.join("");
+  applyView(false);
+}
+$("#overlay").addEventListener("click", e => { const d = e.target.dataset.det; if (d) select(+d, false); });
+
+/* ---------- list + detail */
+function inFilter(c) {
+  if (S.filter === "all") return true;
+  const s = statusOf(c);
+  return S.filter === "matched" ? (s === "ok" || s === "confirmed") : s === S.filter;
+}
+for (const b of $$(".count")) b.addEventListener("click", () => { S.filter = S.filter === b.dataset.filter ? "all" : b.dataset.filter; refreshUI(); });
+function renderList() {
+  const c = counts();
+  $("#nOk").textContent = c.matched; $("#nRev").textContent = c.review; $("#nNone").textContent = c.none;
+  for (const b of $$(".count")) b.classList.toggle("on", S.filter === b.dataset.filter);
+  const rows = S.result.crowns.filter(inFilter);
+  if (!rows.length) { $("#list").innerHTML = `<div class="listempty">Nothing in this group.</div>`; return; }
+  $("#list").innerHTML = `<div class="listhead"><span></span><span>#</span><span>Case</span><span style="text-align:right">Shade</span><span style="text-align:right">Fit</span></div>` +
+    rows.map(x => { const s = statusOf(x);
+      return `<button class="row${S.sel === x.det ? " sel" : ""}" type="button" data-det="${x.det}"><span class="sw ${s}"></span><span class="num">${x.det}</span>` +
+        `<span class="case${x.case ? "" : " q"}">${esc(x.case || (S.result.mode === "shade" && s === "review" ? "Pick a case" : "No match"))}</span>` +
+        `<span class="shade">${esc(x.shade)}</span><span class="fit">${x.iou ? Math.round(x.iou * 100) + "%" : ""}</span></button>`; }).join("");
+  const selRow = $(".row.sel", $("#list")); if (selRow) selRow.scrollIntoView({block: "nearest"});
+}
+$("#list").addEventListener("click", e => { const b = e.target.closest(".row"); if (b) select(+b.dataset.det, true); });
+
+function select(det, zoom) {
+  S.sel = det; const c = crown(det);
+  renderOverlay(); renderList(); renderDetail();
+  if (zoom && c) focusCrown(c);
+}
+const crown = det => S.result.crowns.find(c => c.det === det);
+function renderDetail() {
+  const c = S.sel !== null && crown(S.sel), el = $("#detail");
+  if (!c) { el.innerHTML = ""; return; }
+  const s = statusOf(c);
+  const kv = c.case ? `<dl class="kv"><dt>Case</dt><dd class="big">${esc(c.case)}</dd><dt>Shade</dt><dd>${esc(c.shade)}</dd>
+      <dt>File</dt><dd>${esc(c.file)}</dd>${c.nest_id ? `<dt>Puck</dt><dd>${esc(c.nest_id)}</dd><dt>Part</dt><dd>${esc(c.part_id)}</dd>` : ""}
+      <dt>Outline fit</dt><dd>${Math.round(c.iou * 100)}%</dd>${c.decision ? "" : `<dt>Lead</dt><dd>${c.margin > 0.005 ? Math.round(c.margin * 100) + " points over the next case" : "No clear lead over another case"}</dd>`}
+      ${c.looks_like ? `<dt>Colour</dt><dd>Reads as ${esc(c.looks_like)}${c.looks_like === c.shade ? ", matches the puck" : ""}</dd>` : ""}</dl>`
+    : (S.result.mode === "shade" && s === "review" ? `<dl class="kv"><dt>Shade</dt><dd class="big">${esc(c.shade)}</dd><dt>Colour gap</dt><dd>${c.margin} ΔE</dd></dl>` : "");
+  const alts = [...(c.alts || [])].sort((a, b) => (b.cand === c.cand) - (a.cand === c.cand));
+  const cands = alts.map(a => `<li class="cand${a.cand === c.cand ? " cur" : ""}"><span class="case">${esc(a.case)}<small>${esc(a.nest_id || a.file)}</small></span>
+      <span class="shade">${esc(a.shade)}</span><span class="fit">${a.iou ? Math.round(a.iou * 100) + "%" : ""}</span>
+      <button class="btn sm" type="button" data-use="${a.cand}" ${a.cand === c.cand && c.decision === "confirmed" ? "disabled" : ""}>${a.cand === c.cand ? "Confirm" : "Use"}</button></li>`).join("");
+  const suggest = suggestion(c);
+  el.innerHTML = `<h3>Crown ${c.det}<small>${c.area_mm2} mm²</small></h3><p class="st ${s}">${STATUS_TEXT[s]}</p>${kv}
+    ${cands ? `<h4>${S.result.mode === "shade" ? `Cases in shade ${esc(c.shade)}` : "Closest cases"}</h4><ol class="cands">${cands}</ol>` : `<p class="hint">No STL outline came close to this crown.</p>`}
+    <div class="actions">${suggest !== null && c.decision !== "confirmed" ? `<button class="btn solid" type="button" data-use="${suggest}">Accept suggestion</button>` : ""}
+      ${c.decision !== "none" ? `<button class="btn" type="button" data-none="1">No match</button>` : ""}</div>
+    <p class="keys"><kbd>Enter</kbd> accepts the suggestion, <kbd>N</kbd> marks no match, <kbd>↑</kbd> <kbd>↓</kbd> move between crowns.</p>`;
+}
+function suggestion(c) {
+  if (c.cand !== null && c.cand !== undefined) return c.cand;
+  return c.alts && c.alts.length && S.result.mode === "shape" ? c.alts[0].cand : null;
+}
+$("#detail").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.use !== undefined) decide(S.sel, +b.dataset.use);
+  else if (b.dataset.none) decide(S.sel, null);
+});
+async function decide(det, cand) {
+  try {
+    const upd = await api("/api/review", {det, cand});
+    Object.assign(crown(det), upd);
+    const next = S.result.crowns.find(c => c.det !== det && statusOf(c) === "review" && inFilter(c));
+    if (next) select(next.det, true); else { refreshUI(); toast("All crowns are decided. Save results when you're ready."); }
+  } catch (e) { toast(e.message); }
+}
+document.addEventListener("keydown", e => {
+  if (!S.result || e.target.matches("input, textarea") || $("dialog[open]")) return;
+  const list = S.result.crowns.filter(inFilter), i = list.findIndex(c => c.det === S.sel);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault(); const n = list[Math.min(Math.max(i + (e.key === "ArrowDown" ? 1 : -1), 0), list.length - 1)]; if (n) select(n.det, true);
+  } else if (e.key === "Enter" && S.sel !== null) {
+    const c = crown(S.sel), sg = suggestion(c); if (sg !== null && c.decision !== "confirmed") { e.preventDefault(); decide(S.sel, sg); }
+  } else if ((e.key === "n" || e.key === "N") && S.sel !== null) decide(S.sel, null);
+  else if (e.key === "f" || e.key === "F") fit();
+  else if (e.key === "Escape") { S.sel = null; refreshUI(); }
+});
+
+/* ---------- save + open */
+$("#exportBtn").addEventListener("click", async () => {
+  try { const th = thresholds(S.settings.sensitivity); const r = await api("/api/export", {ok_iou: th.iou, ok_margin: th.margin});
+    toast(`Saved ${r.files.join(", ")}.`, "Open folder", () => api("/api/open", {path: r.run_dir})); }
+  catch (e) { toast(e.message); }
+});
+$("#openBtn").addEventListener("click", () => api("/api/open", {path: S.result.run_dir}).catch(e => toast(e.message)));
+$("#actHead").addEventListener("click", () => $("#activity").classList.toggle("open"));
+
+/* ---------- drop a photo on the viewer */
+viewer.addEventListener("dragover", e => { e.preventDefault(); viewer.classList.add("dropping"); });
+viewer.addEventListener("dragleave", () => viewer.classList.remove("dropping"));
+viewer.addEventListener("drop", async e => {
+  e.preventDefault(); viewer.classList.remove("dropping");
+  const f = [...e.dataTransfer.files].find(f => /\.(jpe?g|png|tiff?|bmp)$/i.test(f.name));
+  if (!f) return toast("Drop a JPG, PNG, TIFF or BMP photo.");
+  try { const r = await api("/api/upload_photo", await f.arrayBuffer(), {raw: true, headers: {"X-Filename": encodeURIComponent(f.name), "Content-Type": "application/octet-stream"}});
+    $("#photo").value = r.path; $("#photo").dispatchEvent(new Event("input")); toast(`Photo ready: ${f.name}`); }
+  catch (err) { toast(err.message); }
+});
+
+/* ---------- toast */
+let toastTimer;
+function toast(text, btnText, onBtn) {
+  $("#toastText").textContent = text; const b = $("#toastBtn");
+  b.hidden = !btnText; if (btnText) { b.textContent = btnText; b.onclick = () => { onBtn(); $("#toast").classList.remove("show"); }; }
+  $("#toast").classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => $("#toast").classList.remove("show"), 6000);
+}
+
+loadSettings().catch(e => toast(e.message)); refreshConn();
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+{
+  "base_url": "https://panamdl.app.oqcam.com/integration/v1/",
+  "client_id": "PASTE-CLIENT-ID-FROM-OQCAM",
+  "client_secret": "PASTE-CLIENT-SECRET-FROM-OQCAM"
+}
