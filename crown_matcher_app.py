@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "1.5.0"  # the interface checks it carries the same number
+VERSION = "1.7.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -71,6 +71,7 @@ if not FROZEN:
     sys.path.insert(0, str(APP_DIR))
 import crown_matcher as cm  # noqa: E402
 import nest_reports as nr  # noqa: E402
+import live as lv  # noqa: E402
 
 DATA_DIR = Path(os.environ.get("APPDATA") or Path.home()) / ("CrownMatcher" if os.name == "nt" else ".crown_matcher")
 CACHE_DIR = DATA_DIR / "silhouette_cache"
@@ -87,10 +88,11 @@ DEFAULT_STL_DIR = "Z:\\Core Files Alpha\\Milled Cases"
 SETTINGS_VERSION = 3
 
 DEFAULTS = {
-    "photo": "", "stl_dir": DEFAULT_STL_DIR, "reports_dir": "",
+    "photo": "", "stl_dirs": [DEFAULT_STL_DIR], "reports_dir": "",
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
-    "units": "mm", "board_auto": True, "auto_zoom": False,
+    "units": "mm", "board_auto": True, "auto_zoom": False, "theme": "dark", "mode": "static",
+    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_scale": 0.97,
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
 }
@@ -123,11 +125,48 @@ def load_settings():
         # the experimental options are reset, so this version's defaults apply once
         if _norm_path(saved.get("stl_dir")) in OLD_STL_DEFAULTS:
             saved.pop("stl_dir", None)
+    if "stl_dirs" not in saved and saved.get("stl_dir"):  # one folder (before 1.6) -> a list
+        saved["stl_dirs"] = [saved["stl_dir"]]
         for k in ("use_shade", "use_reports", "background", "board_auto"):
             saved.pop(k, None)
     out = dict(DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS})
-    out["stl_dir"] = str(out["stl_dir"]).replace("\\\\", "\\")
+    out["stl_dirs"] = [str(d).replace("\\\\", "\\") for d in (out.get("stl_dirs") or []) if str(d).strip()]
     return out
+
+
+def date_range(cfg_or_body):
+    """(from, to) dates from a request; the usual yesterday + workday before by default."""
+    d0, d1 = cm.default_range()
+    try:
+        a = date.fromisoformat(str(cfg_or_body.get("day_from") or d0))
+        b = date.fromisoformat(str(cfg_or_body.get("day_to") or d1))
+    except ValueError:
+        raise RuntimeError("Choose the dates for the STL files.") from None
+    return min(a, b), max(a, b)
+
+
+def range_key(a, b):
+    return f"{a}..{b}"
+
+
+def range_note(a, b):
+    """For crowns without a file: say whether the dates are the usual ones."""
+    d0, d1 = cm.default_range()
+    if (a, b) == (d0, d1):
+        return f"If a crown's file was saved before {a:%a %b %d}, widen the dates to include it."
+    chosen = f"{a:%b %d}" if a == b else f"{a:%b %d} - {b:%b %d}"
+    return (f"The dates are set to {chosen} instead of the usual {d0:%b %d} - {d1:%b %d} "
+            "(yesterday and the workday before), so the missing files may be outside the chosen dates.")
+
+
+def stl_folders(cfg):
+    dirs = [str(d).strip().strip('"') for d in (cfg.get("stl_dirs") or []) if str(d).strip()]
+    if not dirs:
+        raise RuntimeError("Add at least one STL folder.")
+    missing = [d for d in dirs if not Path(d).is_dir()]
+    if missing:
+        raise RuntimeError(f"STL folder not found: {missing[0]}")
+    return dirs
 
 
 def thresholds(sensitivity):
@@ -331,8 +370,8 @@ class Prep:
         with self.lock:
             return {"state": self.state, "text": self.text, "count": len(self.files), "error": self.error}
 
-    def start(self, stl_dir, day):
-        key = (str(stl_dir), str(day))
+    def start(self, stl_dirs, days):
+        key = (tuple(str(d) for d in stl_dirs), str(days))
         with self.lock:
             if self.key == key and self.state in ("running", "ready"):
                 return
@@ -349,24 +388,27 @@ class Prep:
                     setattr(self, k, v)
 
     def _work(self, key):
-        stl_dir, day = key
+        stl_dirs, days = key
         try:
-            d = date.fromisoformat(day)
-            if not Path(stl_dir).is_dir():
-                raise RuntimeError(f"STL folder not found: {stl_dir}")
-            files = cm.list_stl_files(stl_dir, d, progress=lambda seen, n: self._say(
-                key, text=f"Looking for STL files: {seen:,} checked, {n} from these days"))
+            d, d_to = (date.fromisoformat(x) for x in days.split(".."))
+            files, total_seen = [], 0
+            for folder in stl_dirs:
+                if not Path(folder).is_dir():
+                    raise RuntimeError(f"STL folder not found: {folder}")
+                files += cm.list_stl_files(folder, d, day_to=d_to, progress=lambda seen, n: self._say(
+                    key, text=f"Looking for STL files: {total_seen + seen:,} checked, {len(files) + n} from these days"))
+            files = sorted(set(files))
             self._say(key, files=files, text=f"Preparing {len(files)} STL files")
-            lib = cm.build_library(stl_dir, cache_dir=CACHE_DIR, files=files, progress=lambda k, n: self._say(
+            lib = cm.build_library(stl_dirs[0], cache_dir=CACHE_DIR, files=files, progress=lambda k, n: self._say(
                 key, text=f"Preparing STL files {k} of {n}", frac=k / max(n, 1)))
             self._say(key, lib=lib, state="ready", text=f"{len(files)} STL files ready")
         except Exception as e:
             self._say(key, state="error", error=str(e), text=str(e))
 
-    def get(self, stl_dir, day, wait_say):
+    def get(self, stl_dirs, days, wait_say):
         """Library for this folder/day: reuse the background work, waiting for it if needed.
         wait_say(text, fraction_done) is called while waiting."""
-        self.start(stl_dir, day)
+        self.start(stl_dirs, days)
         while True:
             with self.lock:
                 st, text, lib, files, err, frac = self.state, self.text, self.lib, list(self.files), self.error, self.frac
@@ -379,6 +421,64 @@ class Prep:
 
 
 PREP = Prep()
+
+
+class LiveControl:
+    """The one live session: camera, its candidate files (from the background preparation)
+    and the user's settings."""
+
+    def __init__(self):
+        self.sess = None
+        self.lock = threading.Lock()
+
+    def start(self, body):
+        cfg = dict(load_settings(), **(body.get("settings") or {}))
+        out_dir = Path(str(cfg["out_dir"]).strip().strip('"'))
+        with self.lock:
+            if self.sess is not None:
+                self.sess.stop()
+            sess = lv.LiveSession(out_dir, marker_mm=float(cfg["marker"]), background=cfg.get("background", "auto"),
+                                  log=lambda m: JOB.say(line=m))
+            if cfg.get("live_px_per_mm"):
+                sess.px_per_mm = float(cfg["live_px_per_mm"])
+            if cfg.get("live_scale"):
+                sess.scale_corr = float(cfg["live_scale"])  # what this station learned last time
+            sess.set_limits(*thresholds(cfg["sensitivity"]))
+            self.sess = sess
+        dirs = stl_folders(cfg)
+        a, b = date_range(body)
+        day = range_key(a, b)
+        sess.range_note = range_note(a, b)
+        sess.status, sess.hint = "Getting the STL files ready", ""
+        info = sess.start(cfg.get("live_source", "camera:0"), cfg.get("live_res", "3840x2160"),
+                          bool(cfg.get("live_lock", True)), cfg.get("live_test_dir", ""),
+                          focus=float(cfg.get("live_focus", 21.0)) if cfg.get("live_lock", True) else None)
+        self.load_pool(dirs, day)
+        return info
+
+    def load_pool(self, dirs, day):
+        sess = self.sess
+
+        def work():
+            try:
+                files, lib = PREP.get(dirs, day, lambda t, f: setattr(sess, "hint", t))
+                sess.set_pool(lib)
+                sess.hint = f"{len(lib)} STL files ready. Place a crown under the camera."
+            except Exception as e:
+                sess.status, sess.hint = "STL files not ready", str(e)
+        threading.Thread(target=work, daemon=True).start()
+
+    def stop(self):
+        with self.lock:
+            if self.sess is not None:
+                self.sess.stop()
+                st = load_settings()  # keep the size correction this station has learned
+                st["live_scale"] = round(self.sess.scale_corr, 4)
+                st["v"] = SETTINGS_VERSION
+                save_json(SETTINGS_FILE, {k: st[k] for k in list(DEFAULTS) + ["v"] if k in st})
+
+
+LIVE = LiveControl()
 
 
 class _ThreadRouter(io.TextIOBase):
@@ -436,32 +536,28 @@ def _run(job, cfg):
     use_shade, use_reports = bool(cfg.get("use_shade")), bool(cfg.get("use_reports"))
     photo = resolve_photo(cfg["photo"])
     out_root = Path(str(cfg["out_dir"]).strip().strip('"'))
-    stl_dir = str(cfg.get("stl_dir") or "").strip().strip('"')
-    if not stl_dir or not Path(stl_dir).is_dir():
-        raise RuntimeError(f"STL folder not found: {stl_dir or '(not set)'}")
-    try:
-        day = date.fromisoformat(str(cfg.get("day")))
-    except ValueError:
-        raise RuntimeError("Choose a day.") from None
-    a, b = cm.day_window(day)
-    span = f"{a:%a %b %d} - {(b - timedelta(days=1)):%a %b %d}"
+    stl_dirs = stl_folders(cfg)
+    d_from, d_to = date_range(cfg)
+    day = range_key(d_from, d_to)
+    span = f"{d_from:%a %b %d}" if d_from == d_to else f"{d_from:%a %b %d} - {d_to:%a %b %d}"
     run_dir = out_root / datetime.now().strftime("%Y-%m-%d %H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. candidate files (usually already prepared in the background)
-    prep_ready = PREP.status()["state"] == "ready" and PREP.key == (stl_dir, str(day))
+    prep_ready = PREP.status()["state"] == "ready" and PREP.key == (tuple(stl_dirs), str(day))
     span_prep = 0.0 if prep_ready else 0.5  # share of the bar for preparing files, if still needed
-    files, lib = PREP.get(stl_dir, str(day), lambda t, f: job.say(stage=t, frac=f))
-    job.say(line=f"{len(files)} STL files from {span} in {stl_dir}")
+    files, lib = PREP.get(stl_dirs, str(day), lambda t, f: job.say(stage=t, frac=f))
+    where = stl_dirs[0] if len(stl_dirs) == 1 else f"{len(stl_dirs)} folders"
+    job.say(line=f"{len(files)} STL files from {span} in {where}")
     if not files:
-        raise RuntimeError(f"No STL files from {span} were found in {stl_dir}. Check the day and the folder.")
+        raise RuntimeError(f"No STL files from {span} were found in {where}. Check the dates and the folders.")
     if use_reports:  # experimental: keep only parts listed in the nesting reports
         rdir = str(cfg.get("reports_dir") or "").strip().strip('"')
         if not rdir or not Path(rdir).is_dir():
             raise RuntimeError(f"Nesting reports folder not found: {rdir or '(not set)'}. "
                                "Set it under Advanced, or turn off Nesting reports.")
         job.say(stage="Reading nesting reports", progress=0.3)
-        nests = nr.scan_reports(rdir, day, REPORT_CACHE, log=lambda m: job.say(line=m))
+        nests = nr.scan_reports(rdir, d_from, REPORT_CACHE, log=lambda m: job.say(line=m), day_to=d_to)
         if not nests:
             raise RuntimeError(f"No nesting reports from {span} were found in {rdir}.")
         entries, report_rows = nr.build_entries(nests, files, log=lambda m: job.say(line=m))
@@ -525,8 +621,6 @@ def _run(job, cfg):
 
     # 3. save + prepare the viewer
     job.say(stage="Saving results", progress=0.95)
-    cm.write_csv(rows, run_dir / "matches.csv")
-    cm.annotate(rect, dets, rows, run_dir / "annotated.jpg")
     scale = min(1.0, DISPLAY_MAX / max(rect.shape[:2]))
     disp = cv2.resize(rect, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else rect
     jpg = cv2.imencode(".jpg", disp, [cv2.IMWRITE_JPEG_QUALITY, 86])[1].tobytes()
@@ -537,12 +631,14 @@ def _run(job, cfg):
         crowns.append(dict(r, poly=np.round(poly, 1).tolist(), bbox=[x * scale, y * scale, w * scale, h * scale],
                            area_mm2=round(d.shape.area, 1), looks_like=looks.get(d.idx, ""), decision=None))
     with job.lock:
-        job.ctx = dict(rect=rect, dets=dets, rows=rows, lib=lib, run_dir=run_dir, jpg=jpg)
+        job.ctx = dict(rect=rect, dets=dets, rows=rows, lib=lib, run_dir=run_dir, jpg=jpg, limits=(ok_diff, ok_margin))
         job.result = dict(mode="shape", crowns=crowns, image={"w": disp.shape[1], "h": disp.shape[0]},
                           run_dir=str(run_dir), photo=str(photo), candidates=len(lib), cases=cases, span=span,
                           files_without_crown=info["files_without_crown"], scale=info["scale"],
+                          range_note=range_note(d_from, d_to),
                           textured=info.get("textured"), thresholds={"diff": ok_diff, "margin": ok_margin})
         job.version += 1
+    export(ok_diff, ok_margin)  # matches.csv, annotated.jpg and sort_list.csv, saved straight away
     job.say(line=f"Saved to {run_dir}")
 
 
@@ -652,7 +748,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/settings":
                 # default day: the previous workday - crowns out of the oven today were designed
                 # and milled the workday before (and the one before that)
-                return self._send(200, dict(load_settings(), day=str(cm.previous_workday(date.today())),
+                d0, d1 = cm.default_range()
+                return self._send(200, dict(load_settings(), day_from=str(d0), day_to=str(d1),
                                             today=str(date.today()), version=VERSION))
             if u.path == "/api/job":
                 since = int(q.get("since", 0))
@@ -671,13 +768,36 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, PREP.status())
             if u.path == "/api/result":
                 return self._send(200, JOB.result or {})
+            if u.path == "/api/live/state":
+                if LIVE.sess is None:
+                    return self._send(200, {"running": False, "status": "Camera off", "hint": "", "entries": []})
+                return self._send(200, LIVE.sess.state())
+            if u.path == "/api/live/cameras":
+                return self._send(200, {"cameras": lv.list_cameras()})
+            if u.path == "/api/live/stream":  # live picture as a motion-JPEG stream
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                last = None
+                try:
+                    while LIVE.sess is not None and LIVE.sess.running:
+                        jpg = LIVE.sess.view_jpg
+                        if jpg is not None and jpg is not last:
+                            self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                                             str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
+                            last = jpg
+                        time.sleep(0.08)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
             if u.path == "/api/image":
                 return self._send(200, JOB.ctx.get("jpg", b""), "image/jpeg") if JOB.ctx else self._send(404, {})
             if u.path == "/api/listdir":
                 return self._send(200, list_dir(q.get("path", ""), q.get("files") == "1"))
             if u.path == "/api/places":
                 st = load_settings()
-                return self._send(200, {"places": quick_places([st.get("stl_dir"), st.get("out_dir"),
+                return self._send(200, {"places": quick_places([*(st.get("stl_dirs") or []), st.get("out_dir"),
                                                                  str(Path(st.get("photo") or "").parent) if st.get("photo") else ""])})
             return self._send(404, {"error": "not found"})
         except Exception as e:
@@ -703,9 +823,62 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/browse":
                 p = native_pick(body.get("kind", "folder"), body.get("initial", ""))
                 return self._send(200, {"available": p is not None, "path": p or ""})
+            if u.path == "/api/live/start":
+                return self._send(200, LIVE.start(body))
+            if u.path == "/api/live/stop":
+                LIVE.stop()
+                return self._send(200, {"stopped": True})
+            if u.path == "/api/live/pool":
+                if LIVE.sess is not None:
+                    a, b = date_range(body)
+                    LIVE.sess.range_note = range_note(a, b)
+                    LIVE.load_pool([str(d) for d in body.get("stl_dirs") or []], range_key(a, b))
+                return self._send(200, {"ok": True})
+            if u.path == "/api/live/limits":
+                if LIVE.sess is not None:
+                    LIVE.sess.set_limits(*thresholds(body.get("sensitivity", 50)))
+                return self._send(200, {"ok": True})
+            if u.path == "/api/live/calibrate":
+                if LIVE.sess is None:
+                    raise RuntimeError("Start the camera first.")
+                LIVE.sess.marker_mm = float(load_settings()["marker"])
+                ppm = LIVE.sess.calibrate()
+                st = load_settings()
+                st["live_px_per_mm"] = ppm
+                st["v"] = SETTINGS_VERSION
+                save_json(SETTINGS_FILE, {k: st[k] for k in list(DEFAULTS) + ["v"] if k in st})
+                return self._send(200, {"px_per_mm": round(ppm, 2)})
+            if u.path == "/api/live/focus":
+                if LIVE.sess is None:
+                    raise RuntimeError("Start the camera first.")
+                LIVE.sess.set_focus(float(body["focus"]))
+                return self._send(200, {"focus": LIVE.sess.get_focus()})
+            if u.path == "/api/live/autofocus":
+                if LIVE.sess is None:
+                    raise RuntimeError("Start the camera first.")
+                return self._send(200, {"focus": LIVE.sess.autofocus_once()})
+            if u.path == "/api/live/relearn":
+                if LIVE.sess is None:
+                    raise RuntimeError("Start the camera first.")
+                LIVE.sess.reset_background()
+                return self._send(200, {"ok": True})
+            if u.path == "/api/live/camera_settings":
+                if LIVE.sess is not None:
+                    LIVE.sess.camera_settings()
+                return self._send(200, {"ok": True})
+            if u.path == "/api/live/confirm":
+                if LIVE.sess is None:
+                    raise RuntimeError("Live mode isn't running.")
+                return self._send(200, LIVE.sess.confirm(body.get("entry"), body.get("file"), body.get("case"), bool(body.get("skip"))))
+            if u.path == "/api/live/undo":
+                if LIVE.sess is None:
+                    raise RuntimeError("Live mode isn't running.")
+                return self._send(200, LIVE.sess.undo())
             if u.path == "/api/prepare":
-                if body.get("stl_dir") and body.get("day"):
-                    PREP.start(str(body["stl_dir"]).strip().strip('"'), str(body["day"]))
+                dirs = [str(d).strip().strip('"') for d in (body.get("stl_dirs") or []) if str(d).strip()]
+                if dirs:
+                    a, b = date_range(body)
+                    PREP.start(dirs, range_key(a, b))
                 return self._send(200, PREP.status())
             if u.path == "/api/run":
                 if JOB.state == "running":
@@ -716,7 +889,11 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=run_job, args=(cfg,), daemon=True).start()
                 return self._send(200, {"started": True})
             if u.path == "/api/review":
-                return self._send(200, apply_decision(int(body["det"]), body.get("cand")))
+                out = apply_decision(int(body["det"]), body.get("cand"))
+                if body.get("ok_diff") is not None:
+                    JOB.ctx["limits"] = (float(body["ok_diff"]), float(body["ok_margin"]))
+                threading.Thread(target=lambda: export(*JOB.ctx["limits"]), daemon=True).start()  # keep files current
+                return self._send(200, out)
             if u.path == "/api/export":
                 return self._send(200, export(float(body["ok_diff"]), float(body["ok_margin"])))
             if u.path == "/api/markers":  # Letter sheet of the four markers, opened ready to print

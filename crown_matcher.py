@@ -306,20 +306,31 @@ def latest_workday(day):
     return day
 
 
-def day_window(day):
-    """The chosen workday and the workday before it. Monday reaches back to Friday, and any
-    file saved over the weekend in between is included too. Returns (start, end) datetimes."""
+def default_range(today=None):
+    """The usual dates: yesterday's workday and the workday before it (Monday -> Thu, Fri)."""
     import datetime as _dt
-    return (_dt.datetime.combine(previous_workday(day), _dt.time.min),
-            _dt.datetime.combine(day + _dt.timedelta(days=1), _dt.time.min))
+    end = previous_workday(today or _dt.date.today())
+    return previous_workday(end), end
 
 
-def list_stl_files(folder, day, progress=None):
+def day_window(day, day_to=None):
+    """Files to read. With one day: that workday and the workday before it (Monday reaches back
+    to Friday, plus anything saved over the weekend). With two: from the first day to the end
+    of the second. Returns (start, end) datetimes."""
+    import datetime as _dt
+    if day_to is None:
+        return (_dt.datetime.combine(previous_workday(day), _dt.time.min),
+                _dt.datetime.combine(day + _dt.timedelta(days=1), _dt.time.min))
+    a, b = min(day, day_to), max(day, day_to)
+    return _dt.datetime.combine(a, _dt.time.min), _dt.datetime.combine(b + _dt.timedelta(days=1), _dt.time.min)
+
+
+def list_stl_files(folder, day, progress=None, day_to=None):
     """STL files saved within day_window(day) (by file date), found without opening any file.
     Subfolders are searched, but a subfolder that hasn't changed since before the window can't
     have received those files, so it isn't entered - this keeps a folder with thousands of
     older STLs fast."""
-    a, b = day_window(day)
+    a, b = day_window(day, day_to)
     start, end = a.timestamp(), b.timestamp()
     found, stack, seen = [], [str(folder)], 0
     while stack:
@@ -797,6 +808,9 @@ def calibrate_scale(dets, lib, lo=0.84, hi=1.10):
     q, sc, off = best
     if q > 0.85 * base:  # not clearly better: trust the markers
         return 1.0, 0.0
+    # (A finer correction for crowns standing above the markers was tried on the known crowns
+    # of the board photo; it accepted one known crown wrongly, so the board photo keeps the
+    # markers' scale unless it is clearly off. Live mode learns its own correction.)
     return round(float(sc), 3), round(float(off), 2)
 
 

@@ -10,19 +10,49 @@ Matches sintered zirconia restorations in one overhead photo to the STL files th
 
 Either way, the interface opens in your browser. A small console window stays open; close it to quit. The program only listens on this PC.
 
+## Live mode
+
+Switch **Live** on in the top bar. The screen changes for working with a fixed camera: camera controls on the left, the live picture in the middle and the latest answer on the right. The STL folders, dates and sensitivity are shared with photo mode; the search bar isn't needed and is hidden.
+
+**Setting up (once per station)**
+
+1. Plug in the camera by USB (the IPEVO VZ-R needs no driver), choose it under **Camera → Source** (**Find** looks for connected cameras) and press **Start camera**.
+2. Keep one printed marker in a corner of the view; the scale is read from it automatically (**Calibrate scale** reads it again). Enter the marker's measured size under Advanced → Printed marker.
+3. Set the focus with the **Focus** slider, or press **Auto-focus, then lock**. The sharpness reading below it helps: higher is sharper. Keep **Lock focus and exposure** on. If the camera ignores the slider, **Camera settings…** opens the driver's own focus control.
+4. The program learns what the empty surface looks like by itself. If the lighting or the surface changes, clear the surface and press **Learn empty surface**.
+
+**Sorting**
+
+1. Place crowns under the camera, one or several at a time. When they're still, each one gets its outline, case number and row ("row 3xx") on the picture; the right side shows the latest one large, with closer alternatives.
+2. **Take the crown away to confirm it.** Turn orange outlines upside down to get a more accurate match: the program combines both sides.
+   - **Green:** matched; taking it away confirms it.
+   - **Orange:** two cases are close. Turn it over, or click the right case.
+   - **Red:** no STL file in the chosen dates fits it; the message says whether the dates may be the reason.
+3. Click another case to choose it. **Skip** (S) leaves the crown unconfirmed, Enter confirms the suggestion and Ctrl+Z undoes the last confirmation. Click a crown under Recent crowns to correct it.
+4. Each confirmed file leaves the candidate list, so the remaining crowns get easier. No two crowns on the surface are given the same file.
+
+Every live session is saved as a list in the output folder's `Live sessions` folder.
+
+**How it sees crowns.** A crown is whatever is new and brighter or differently coloured on the work surface, compared with the learned empty surface. That works with any surface colour and lighting, and ignores shadows, hands and anything off the surface (the program finds the smooth work area by itself, so a carbon-fibre desk edge or the camera stand is left out). Crowns stand a few millimetres above the marker, so the camera sees them about 3 % too large; the program corrects for this, keeps refining the correction from each confirmed crown, and remembers it for the station.
+
+**Tested on the training photos** (25 pictures of 12 crowns, two sides each): every crown was found; from one side, the right case came first for 20 of 23 crowns and was among the top three for all 23; with both sides, all 11 crowns that have an STL file were right. Played as a session, 9 were confirmed automatically, all correctly, and none wrongly. One side alone is judged more strictly than a whole board, because with the photo-mode limits 3 of the 25 pictures were confirmed as the wrong case.
+
+`python test_live.py <STL folder> <folder with camera pictures> --marker-outline 35` replays camera pictures named after their case (e.g. `1927396 (1).jpg`, `1927396 (2).jpg`) as a live session and reports the results.
+
 ## Settings
 
 **Files**
 
 - **Photo.** A file, or a folder to use its newest photo. You can also drop a photo onto the viewer.
-- **STL folder.** Default `Z:\Core Files Alpha\Milled Cases`.
-- **Day.** Defaults to the previous workday, because the crowns coming out of the oven were designed on that day and the one before. Only STL files saved on the chosen workday and the workday before are read (Monday reaches back to Friday, plus anything saved over the weekend). ‹ › step by workdays; Today jumps to today.
-- **Output folder.** Each run gets its own dated subfolder.
+- **STL files.** One or more folders (default `Z:\Core Files Alpha\Milled Cases`); **+ Add folder** adds another.
+- **Dates.** From and to. The usual dates are yesterday's workday and the workday before (on a Monday: Thursday and Friday), because the crowns coming out of the oven were designed and milled then; **Usual dates** goes back to them. Only STL files saved in that range are read. When a crown has no matching file, the notice says whether the dates differ from the usual ones (so its file may be outside them) or suggests widening them.
+- **Output folder** is under Advanced. Results are saved automatically: each photo gets a dated folder (match list, labelled photo, sort list, updated after every decision); each live session gets a list.
 
 **Sensitivity.** Strict sends more crowns to review; lenient accepts more automatically. Moving it after a run re-sorts the results instantly.
 
 **Advanced**
 
+- **Appearance:** dark (default), light, or patriot (flags, eagles, burgers, cars and fireworks; looks only).
 - **Units:** metric (mm) or imperial (in), for every length shown and entered.
 - **Printed marker:** what one printed marker measures across its dashed outline (38 mm / 1.50 in at true size). If your printer shrank the sheet, enter what you measure. The program also checks the scale against the STL files and corrects it if it's clearly off.
 - **Measure the board from the markers** (on by default): no need to measure the board or place the markers precisely.
@@ -41,9 +71,9 @@ Either way, the interface opens in your browser. A small console window stays op
 
 Each file is its own candidate. Mixing up two crowns of the same case doesn't count against a match's confidence, because both go to the same case. Files without a 7-digit number are skipped.
 
-## Reading only two days of STL files
+## Reading only the chosen dates
 
-The STL folder holds thousands of files, so the program reads only those dated on the chosen day or the day before:
+The STL folder holds thousands of files, so the program reads only those dated within the chosen range:
 
 - It goes by each file's "date modified". Moving a file between folders keeps that date.
 - It lists the folder's file names and dates without opening any file. Only the files in the window are read.
@@ -72,7 +102,7 @@ Browse opens the program's own folder browser: drives and common folders as shor
 
 After a run, a notice at the top of the results says how many crowns have **no matching STL file** (outlined in red on the photo) and lists any **files that weren't found on the board**. A crown that fits a file another crown already took, just as closely, is noted as a possible second copy.
 
-The program prepares the chosen day's STL files in the background as soon as it opens (status under Day), so Match crowns usually doesn't wait for them. Each file is prepared once and remembered.
+The program prepares the STL files for the chosen dates in the background as soon as it opens or the dates or folders change (status under Dates), in both modes, so Match crowns usually doesn't wait for them. Each file is prepared once and remembered.
 
 ## Laying out crowns
 
@@ -101,7 +131,7 @@ Click a crown or a row to zoom to it and see its closest cases. The panel also s
 | ↑ ↓ | Move between crowns |
 | F | Fit the photo |
 
-**Save results** writes three files to the run folder:
+Results are saved to the run folder automatically, and again after every decision:
 
 - `matches.csv`: one row per crown.
 - `annotated.jpg`: the photo with final labels.
@@ -111,7 +141,7 @@ Click a crown or a row to zoom to it and see its closest cases. The panel also s
 
 Turn this on under Advanced and choose the folder with the nesting report PDFs (subfolders are searched).
 
-For the chosen day and the day before, the program reads each report's pucks and part file names. Only those parts become candidates, and each puck's shade is used.
+For the chosen dates, the program reads each report's pucks and part file names. Only those parts become candidates, and each puck's shade is used.
 
 The report PDFs seen so far are pictures of the pages. They are read with OCR (Tesseract), which the packaged program includes when it was available at build time. Every file name read from a report is checked against the real STL files from those days:
 
@@ -148,7 +178,7 @@ If **Build Windows app** doesn't appear, the upload skipped the `.github` folder
 
 ## Branding
 
-The header shows the Catalis Dental Lab Partners logo exactly as supplied, on a white plate, built into the interface so it always shows.
+The header shows the Catalis Dental Lab Partners logo with a transparent background, built into the interface so it always shows: in light mode in its original colours, in dark mode with the lettering in white.
 
 If an older copy of Crown Matcher is still running when you start a new version, the new one closes it first. If the screen ever says an older copy is running, close every Crown Matcher window and start it again.
 
@@ -166,8 +196,9 @@ One assignment for the whole board then pairs crowns with files. A match is acce
 
 - `python test_nest_reports.py` tests:
   - the file-name rule
-  - the two-day window, including skipping old subfolders
+  - the date window, including skipping old subfolders
   - the experimental report reader, on a real sample report
 - `python synthetic_test.py --n 60 --seed 1` runs the matcher on generated crowns lying in random positions.
+- `python test_live.py <STL folder> <camera pictures>` replays camera pictures as a live session (see Live mode).
 
 Before relying on it, run it alongside normal sorting for a few oven batches, then set the sensitivity so that no wrong match is accepted automatically.

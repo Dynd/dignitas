@@ -1,0 +1,808 @@
+"""
+live.py - Live mode: a fixed camera looks down at a work surface; crowns are placed under it
+and the program says, for each one, which case it belongs to.
+
+How it works
+  1. Frames are read continuously; a small copy of each is compared with the previous one.
+  2. The program keeps a picture of the empty surface (learned by itself whenever nothing is
+     on it, or on request). A crown is whatever is new and brighter or differently coloured
+     on the work surface - which works with any surface colour and lighting, and ignores
+     shadows, hands and anything off the surface (a carbon-fibre desk edge, the camera stand).
+  3. When the scene has been still for a moment, every crown is outlined and compared with the
+     candidate files. Several crowns can be on the surface at once; each is tracked by position.
+  4. A confident answer is confirmed automatically when its crown is taken away; its file then
+     leaves the pool, so each match makes the remaining ones easier (process of elimination).
+  5. If two cases are close, turning the crown upside down gives a second view, which is
+     combined with the first; that separates look-alikes and mirror-image teeth.
+
+Sources: a camera (OpenCV; DirectShow on Windows), or a folder of test pictures.
+"""
+from __future__ import annotations
+
+import csv
+import os
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+import crown_matcher as cm
+
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
+
+
+# ---------------------------------------------------------------- frame sources
+class CameraSource:
+    def __init__(self, index=0, res="3840x2160", lock=True, focus=None):
+        api = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
+        self.cap = cv2.VideoCapture(int(index), api)
+        if not self.cap.isOpened():
+            raise RuntimeError(f"Camera {int(index) + 1} could not be opened. Is it plugged in and not used by another program?")
+        w, h = (int(x) for x in str(res).lower().split("x"))
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # 4K over USB needs MJPEG
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.size = (int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        self.focus_range = self._focus_range()
+        if lock:
+            self.lock(focus)
+
+    def _focus_range(self):
+        """The driver's focus range: ask for far too much and too little and see what sticks."""
+        try:
+            cur = self.cap.get(cv2.CAP_PROP_FOCUS)
+            self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+            self.cap.set(cv2.CAP_PROP_FOCUS, 100000)
+            hi = self.cap.get(cv2.CAP_PROP_FOCUS)
+            self.cap.set(cv2.CAP_PROP_FOCUS, -100000)
+            lo = self.cap.get(cv2.CAP_PROP_FOCUS)
+            self.cap.set(cv2.CAP_PROP_FOCUS, cur)
+            if hi > lo and hi < 100000:
+                return float(lo), float(hi)
+        except cv2.error:
+            pass
+        return 0.0, 255.0  # the usual UVC range when the driver won't say
+
+    def set_focus(self, percent):
+        """Manual focus as a percentage of the camera's range (autofocus off)."""
+        lo, hi = self.focus_range
+        try:
+            self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+            self.cap.set(cv2.CAP_PROP_FOCUS, lo + (hi - lo) * float(percent) / 100.0)
+        except cv2.error:
+            pass
+
+    def get_focus(self):
+        lo, hi = self.focus_range
+        try:
+            v = self.cap.get(cv2.CAP_PROP_FOCUS)
+            return round(100.0 * (v - lo) / (hi - lo), 1) if hi > lo else None
+        except cv2.error:
+            return None
+
+    def autofocus(self, on):
+        try:
+            self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1 if on else 0)
+        except cv2.error:
+            pass
+
+    def lock(self, focus=None):
+        """Stop the picture changing between crowns: fixed focus and exposure (if the driver lets us)."""
+        for prop, val in ((cv2.CAP_PROP_AUTOFOCUS, 0), (cv2.CAP_PROP_AUTO_EXPOSURE, 0.25), (cv2.CAP_PROP_AUTO_WB, 0)):
+            try:
+                self.cap.set(prop, val)
+            except cv2.error:
+                pass
+        if focus is not None:
+            self.set_focus(focus)
+
+    def settings_dialog(self):
+        try:  # DirectShow's own property window (focus, exposure, white balance)
+            self.cap.set(cv2.CAP_PROP_SETTINGS, 1)
+        except cv2.error:
+            pass
+
+    def read(self):
+        ok, frame = self.cap.read()
+        return frame if ok else None
+
+    def close(self):
+        self.cap.release()
+
+
+def now_tick(sess, every=3.0):
+    """True at most every few seconds (for retrying slow things)."""
+    t = time.time()
+    if t - getattr(sess, "_tick", 0.0) >= every:
+        sess._tick = t
+        return True
+    return False
+
+
+def sharpness(frame):
+    """How sharp the picture is (variance of the Laplacian on a central crop): higher is sharper."""
+    h, w = frame.shape[:2]
+    g = cv2.cvtColor(frame[h // 4:3 * h // 4, w // 4:3 * w // 4], cv2.COLOR_BGR2GRAY)
+    g = cv2.resize(g, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+    return float(cv2.Laplacian(g, cv2.CV_64F).var())
+
+
+class FolderSource:
+    """Stands in for the camera: shows each test image for `hold` seconds, then an empty
+    board for `gap` seconds (as if the crown had been picked up), then the next image."""
+
+    def __init__(self, folder, hold=2.5, gap=1.2):
+        self.files = sorted(p for p in Path(folder).iterdir() if p.suffix.lower() in IMAGE_EXT)
+        if not self.files:
+            raise RuntimeError(f"No test images in {folder}")
+        self.hold, self.gap = hold, gap
+        self.t0 = time.time()
+        self.cache = {}
+        first = self._img(0)
+        self.size = (first.shape[1], first.shape[0])
+        self.done = False
+
+    def _img(self, k):
+        if k not in self.cache:
+            self.cache = {k: cm.imread(self.files[k])}
+        return self.cache[k]
+
+    def _empty(self, img):
+        # the same scene without the crown: crowns filled with the surface colour
+        small = cv2.resize(img, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+        g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        bright = (g > np.percentile(g, 50) + 40).astype(np.uint8)
+        bright = cv2.dilate(bright, np.ones((9, 9), np.uint8))
+        n, lab, st, _ = cv2.connectedComponentsWithStats(bright)
+        fill = np.median(small[bright == 0], axis=0)
+        out = small.copy()
+        for i in range(1, n):
+            x, y, w, h, a = st[i]
+            if w * h < 0.15 * small.shape[0] * small.shape[1] and not (abs(w - h) < 0.2 * max(w, h) and self._is_marker(g, x, y, w, h)):
+                out[lab == i] = fill
+        return cv2.resize(out, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_LINEAR)
+
+    @staticmethod
+    def _is_marker(g, x, y, w, h):
+        patch = g[y:y + h, x:x + w]
+        return patch.size > 0 and (patch < 60).mean() > 0.25 and (patch > 200).mean() > 0.25
+
+    def read(self):
+        period = self.hold + self.gap
+        t = time.time() - self.t0
+        k = int(t // period)
+        if k >= len(self.files):
+            self.done = True
+            k = len(self.files) - 1
+            return self._empty(self._img(k))
+        img = self._img(k)
+        time.sleep(0.03)
+        return img if (t % period) < self.hold or self.done else self._empty(img)
+
+    def close(self):
+        pass
+
+
+def list_cameras(max_index=4):
+    found = []
+    api = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
+    for i in range(max_index):
+        cap = cv2.VideoCapture(i, api)
+        if cap.isOpened():
+            found.append({"id": f"camera:{i}", "name": f"Camera {i + 1}"})
+        cap.release()
+    return found
+
+
+# ---------------------------------------------------------------- the session
+class LiveSession:
+    def __init__(self, out_dir, marker_mm=30.0, background="auto", log=print):
+        self.lock = threading.RLock()
+        self.out_dir = Path(out_dir)
+        self.marker_mm = float(marker_mm)
+        self.background = background
+        self.log = log
+        self.src, self.running = None, False
+        self.frame, self.frame_t, self.view_jpg = None, 0.0, None
+        self.px_per_mm = 0.0
+        self.marker_boxes = []
+        self.pool_all, self.textured = [], None
+        self.limits = (0.18, 0.02)
+        self.entries, self.next_id = [], 1
+        self.tracks = []      # entries currently on the surface
+        self.current = None   # the entry shown in the side panel (the most recent change)
+        self.status, self.hint = "Camera off", ""
+        self.timing = 0.0
+        self.bg_lab, self.bg_small, self.surface, self.bg_t = None, None, None, 0.0
+        self.empty_frames = []
+        self.relearn = False
+        self.focus_score = 0.0
+        # The camera sees each crown's outline a little above the surface (closer to the lens)
+        # and the marker's printed size is only approximately known, so outlines come out a few
+        # percent large. The correction starts from the value measured on the training photos and
+        # keeps learning from confident matches, so each station settles on its own value.
+        self.scale_corr = 0.97
+        self.session_file = self.out_dir / "Live sessions" / f"{datetime.now():%Y-%m-%d %H%M%S}.csv"
+
+    # ---- setup
+    def set_pool(self, lib):
+        with self.lock:
+            self.pool_all = [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks))
+                             for c in lib]
+            self.textured = None  # outlines are prepared on the first crown
+
+    def set_limits(self, ok_diff, ok_margin):
+        self.limits = (float(ok_diff), float(ok_margin))
+
+    def start(self, source, res="3840x2160", lock=True, test_dir="", focus=None):
+        self.stop()
+        if str(source).startswith("folder") or source == "test":
+            self.src = FolderSource(test_dir)
+        else:
+            self.src = CameraSource(int(str(source).split(":")[-1]), res, lock, focus)
+        self.running = True
+        self.status = "Starting the camera"
+        threading.Thread(target=self._grab_loop, daemon=True).start()
+        threading.Thread(target=self._work_loop, daemon=True).start()
+        return {"size": self.src.size, "focus": self.get_focus()}
+
+    def stop(self):
+        self.running = False
+        time.sleep(0.15)
+        if self.src is not None:
+            self.src.close()
+        self.src = None
+        self.status = "Camera off"
+
+    def camera_settings(self):
+        if isinstance(self.src, CameraSource):
+            self.src.settings_dialog()
+
+    def set_focus(self, percent):
+        if isinstance(self.src, CameraSource):
+            self.src.set_focus(percent)
+            self.relearn = True  # the picture changes with focus: learn the empty surface again
+
+    def get_focus(self):
+        return self.src.get_focus() if isinstance(self.src, CameraSource) else None
+
+    def autofocus_once(self):
+        """Let the camera focus by itself for a moment, then lock that focus. Returns the %."""
+        if not isinstance(self.src, CameraSource):
+            raise RuntimeError("Focus applies to a camera, not to test pictures.")
+        self.src.autofocus(True)
+        time.sleep(2.5)
+        self.src.autofocus(False)
+        self.relearn = True
+        return self.src.get_focus()
+
+    def calibrate(self, frame=None):
+        """Scale from a printed marker in view: its black square is marker_mm across."""
+        f = frame if frame is not None else self.frame
+        if f is None:
+            raise RuntimeError("No camera picture yet.")
+        obs = cm.detect_markers(f)
+        if not obs:
+            raise RuntimeError("No marker found in the picture. Put one printed marker in a corner of the view.")
+        sides = [np.mean([np.linalg.norm(c[k] - c[(k + 1) % 4]) for k in range(4)]) for c in obs.values()]
+        self.px_per_mm = float(np.mean(sides) / self.marker_mm)
+        boxes = []
+        for c in obs.values():
+            x0, y0 = c.min(0)
+            x1, y1 = c.max(0)
+            pad = (x1 - x0) * 0.35
+            boxes.append((int(x0 - pad), int(y0 - pad), int(x1 + pad), int(y1 + pad)))
+        self.marker_boxes = boxes
+        self.relearn = True
+        return self.px_per_mm
+
+    def reset_background(self):
+        """Learn the empty surface again from the next still picture (the surface must be empty)."""
+        with self.lock:
+            self.bg_lab = None
+            self.empty_frames = []
+            self.relearn = True
+
+    # ---- loops
+    def _grab_loop(self):
+        while self.running and self.src is not None:
+            f = self.src.read()
+            if f is None:
+                time.sleep(0.05)
+                continue
+            with self.lock:
+                self.frame, self.frame_t = f, time.time()
+
+    def _work_loop(self):
+        prev, still_since, analysed, last_sharp = None, None, None, 0.0
+        while self.running:
+            time.sleep(0.12)
+            with self.lock:
+                f = self.frame
+            if f is None:
+                continue
+            if not self.px_per_mm or (not self.marker_boxes and now_tick(self)):
+                try:
+                    self.calibrate(f)
+                    self.log(f"Live: scale set from the marker, {self.px_per_mm:.1f} px/mm")
+                except RuntimeError:
+                    if not self.px_per_mm:
+                        self.status, self.hint = "Needs a marker", "Put one printed marker in a corner of the view, then press Calibrate scale."
+                        self._render(f)
+                        continue
+            now = time.time()
+            if now - last_sharp > 1.0:
+                self.focus_score, last_sharp = sharpness(f), now
+            small = cv2.cvtColor(cv2.resize(f, (480, int(480 * f.shape[0] / f.shape[1])), interpolation=cv2.INTER_AREA),
+                                 cv2.COLOR_BGR2GRAY).astype(np.int16)
+            # a crown is a tiny part of the picture: count clearly changed pixels rather than
+            # averaging the whole frame (a 10 mm crown is ~200 pixels here)
+            differs = lambda a, b: int(np.count_nonzero(np.abs(a - b) > 25)) >= 30
+            moving = prev is not None and differs(small, prev)
+            prev = small
+            if moving:
+                still_since = None
+                self.status = "Hold still" if self.tracks else "Place a crown"
+                self._render(f)
+                continue
+            still_since = still_since or now
+            changed = analysed is None or differs(small, analysed) or self.relearn
+            if now - still_since >= 0.3 and changed:
+                analysed = small
+                t0 = time.time()
+                try:
+                    self._analyse(f)
+                except Exception as e:  # keep the camera running whatever happens
+                    self.status, self.hint = "Couldn't read the crown", str(e)
+                self.timing = time.time() - t0
+            elif now - still_since > 6 and not self.tracks and now - self.bg_t > 30:
+                self._learn_empty(f)  # follow slow lighting changes while nothing is on the surface
+            self._render(f)
+
+    # ---- empty-surface model (the camera doesn't move, so "what changed" is the crowns)
+    def learn_background(self, frames):
+        """Empty-surface picture: the per-pixel median of a few frames (crowns that move
+        between them drop out). Also works out the work surface: the largest smooth area."""
+        labs = [cv2.cvtColor(fr, cv2.COLOR_BGR2LAB) for fr in frames]
+        med = np.median(np.stack(labs), axis=0).astype(np.uint8) if len(labs) > 1 else labs[0].copy()
+        med = self._clean_background(med)
+        lo = 2.5 / self.px_per_mm
+        with self.lock:
+            self.bg_lab = med
+            self.bg_small = cv2.resize(med, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA)
+            self.surface = self._find_surface(med[..., 0])
+            self.bg_t = time.time()
+            self.relearn = False
+
+    def _clean_background(self, lab):
+        """Paint out anything bright that is already on the surface, so crowns lying there when
+        the camera starts are still found (as soon as the surface model exists)."""
+        lo = 2.5 / self.px_per_mm
+        small = cv2.resize(lab, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA)
+        L = small[..., 0].astype(np.float32)
+        disk = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        flat = L - cv2.GaussianBlur(cv2.morphologyEx(L, cv2.MORPH_OPEN, disk(int(9 * 2.5))), (0, 0), 6)
+        surface, _ = self._find_surface(lab[..., 0])
+        if surface.shape != flat.shape:
+            surface = cv2.resize(surface.astype(np.uint8), (flat.shape[1], flat.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+        blobs = ((flat > 40) & surface).astype(np.uint8)
+        blobs = cv2.dilate(cv2.morphologyEx(blobs, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)), disk(5))
+        n, labels, st, _ = cv2.connectedComponentsWithStats(blobs)
+        for i in range(1, n):
+            x, y, w, h, a = st[i]
+            if a / 6.25 > 2000:  # not a crown: leave it
+                continue
+            pad = 12
+            x0, y0 = max(0, x - pad), max(0, y - pad)
+            x1, y1 = min(blobs.shape[1], x + w + pad), min(blobs.shape[0], y + h + pad)
+            X0, Y0, X1, Y1 = int(x0 / lo), int(y0 / lo), int(x1 / lo), int(y1 / lo)
+            m = cv2.resize((labels[y0:y1, x0:x1] == i).astype(np.uint8), (X1 - X0, Y1 - Y0), interpolation=cv2.INTER_NEAREST)
+            lab[Y0:Y1, X0:X1] = cv2.inpaint(np.ascontiguousarray(lab[Y0:Y1, X0:X1]), m, 5, cv2.INPAINT_TELEA)
+        return lab
+
+    def _learn_empty(self, f):
+        """A still picture with no crown on the surface becomes (part of) the empty-surface model."""
+        self.empty_frames = (self.empty_frames + [f])[-3:]
+        self.learn_background(self.empty_frames)
+
+    def _find_surface(self, L):
+        lo = 2.5 / self.px_per_mm if self.px_per_mm else 0.3
+        small = cv2.resize(L, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA).astype(np.float32)
+        hp = np.abs(small - cv2.GaussianBlur(small, (0, 0), 1.5))
+        tex = cv2.blur(hp, (25, 25))
+        H, W = tex.shape
+        inner = np.zeros((H, W), bool)
+        b = max(3, int(0.02 * W))
+        inner[b:H - b, b:W - b] = True
+        smooth = ((tex < 2.2 * (float(np.median(tex[inner])) + 0.2)) & inner).astype(np.uint8)
+        disk = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        smooth = cv2.morphologyEx(smooth, cv2.MORPH_CLOSE, disk(20))
+        n, lab, st, _ = cv2.connectedComponentsWithStats(smooth)
+        if n <= 1:
+            return inner, lo
+        big = lab == (1 + int(np.argmax(st[1:, 4])))
+        big = cv2.erode(big.astype(np.uint8), disk(5)) > 0  # keep a few mm off the surface's edge
+        return big, lo
+
+    @staticmethod
+    def _change(lab_f, lab_bg):
+        """How much brighter or more coloured each pixel is than the empty surface. Shadows
+        (darker, same colour) don't count."""
+        dL = lab_f[..., 0].astype(np.int16) - lab_bg[..., 0].astype(np.int16)
+        dab = np.abs(lab_f[..., 1:].astype(np.int16) - lab_bg[..., 1:].astype(np.int16)).sum(axis=2)
+        # colour change only counts where it isn't much darker: shadows, hands and sleeves are
+        return np.maximum(dL, 0) + np.where(dL > -10, 1.5 * dab, 0)
+
+    def _objects(self, f):
+        """Crowns in the frame, as (Detection at the program's 10 px/mm, contour in frame pixels,
+        centre), largest first. With an empty-surface picture, a crown is whatever is new on the
+        work surface; without one yet, whatever is clearly brighter than the surface around it.
+        Anything off the work surface (a carbon-fibre edge, a stand), touching the picture's
+        edge (a hand, a sleeve) or on the marker is ignored."""
+        s = cm.PPM / self.px_per_mm
+        lo = 2.5 / self.px_per_mm
+        small_f = cv2.resize(f, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA)
+        lab_s = cv2.cvtColor(small_f, cv2.COLOR_BGR2LAB)
+        use_bg = self.bg_small is not None and self.bg_small.shape == lab_s.shape and self.bg_lab.shape[:2] == f.shape[:2]
+        if use_bg:
+            small = self._change(lab_s, self.bg_small)
+            surface, _ = self.surface
+            if surface.shape != small.shape:
+                surface = cv2.resize(surface.astype(np.uint8), (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+            mask = ((small > 35) & surface).astype(np.uint8)
+        else:
+            L = lab_s[..., 0].astype(np.float32)
+            disk = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+            bg = cv2.GaussianBlur(cv2.morphologyEx(L, cv2.MORPH_OPEN, disk(int(9 * 2.5))), (0, 0), 6)
+            small = L - bg
+            mask = (small > 40).astype(np.uint8)
+        H, W = mask.shape
+        border = max(3, int(0.02 * W))
+        mask[:border], mask[-border:], mask[:, :border], mask[:, -border:] = 0, 0, 0, 0
+        for (x0, y0, x1, y1) in self.marker_boxes:
+            mask[max(0, int(y0 * lo)):int(y1 * lo), max(0, int(x0 * lo)):int(x1 * lo)] = 0
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        n, labels, st, cen = cv2.connectedComponentsWithStats(mask)
+        out = []
+        if self.textured is None:
+            self.textured = self.background == "carbon"
+            cm.open_masks(self.pool_all, 1.5 if self.textured else 0.0)
+        for i in range(1, n):
+            x, y, w, h, a = st[i]
+            if a / 6.25 < 8 or a / 6.25 > 1500:  # mm^2; bigger is a hand or a tool
+                continue
+            if x <= border + 1 or y <= border + 1 or x + w >= W - border - 1 or y + h >= H - border - 1:
+                continue
+            pad = int(5 * 2.5)
+            X0, Y0 = max(0, int((x - pad) / lo)), max(0, int((y - pad) / lo))
+            X1, Y1 = min(f.shape[1], int((x + w + pad) / lo)), min(f.shape[0], int((y + h + pad) / lo))
+            if use_bg:
+                # outline from the change itself, at full resolution: halfway between the
+                # surface and the crown, which puts the edge where the eye sees it
+                change = self._change(cv2.cvtColor(f[Y0:Y1, X0:X1], cv2.COLOR_BGR2LAB), self.bg_lab[Y0:Y1, X0:X1])
+                c = cv2.GaussianBlur(change.astype(np.float32), (0, 0), 1.0)
+                inside = cv2.resize((labels[max(0, y - pad):y + h + pad, max(0, x - pad):x + w + pad] == i).astype(np.uint8),
+                                    (X1 - X0, Y1 - Y0), interpolation=cv2.INTER_NEAREST) > 0
+                level = float(np.percentile(c[inside], 75)) if inside.any() else 60.0
+                m = (c > max(25.0, 0.5 * level)).astype(np.uint8)
+                m = cv2.resize(m * 255, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+                m = (m > 127).astype(np.uint8) * 255
+                cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+                if not cnts:
+                    continue
+                cnt = max(cnts, key=cv2.contourArea)
+                if cv2.contourArea(cnt) / cm.PPM ** 2 < 8:
+                    continue
+                full = np.zeros_like(m)
+                cv2.drawContours(full, [cnt], -1, 255, -1)
+                (_, _), (rw, rh), _ = cv2.minAreaRect(cnt)
+                if min(rw, rh) / cm.PPM < 3.5 or max(rw, rh) / cm.PPM > 65:
+                    continue  # a sliver or something far longer than any bridge
+                d = cm.Detection(0, cnt, cm.make_shape(full, cm.PPM), None)
+            else:
+                crop = cv2.resize(f[Y0:Y1, X0:X1], None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
+                dets = cm.detect(crop, cm.PPM, None, texture_mm=1.5 if self.textured else 0.3)
+                if not dets:
+                    continue
+                d = max(dets, key=lambda q: q.shape.area)
+            contour_full = (d.contour.reshape(-1, 2) / s + [X0, Y0]).astype(np.int32)
+            mo = cv2.moments(contour_full)
+            centre = (mo["m10"] / max(mo["m00"], 1), mo["m01"] / max(mo["m00"], 1))
+            if any(np.hypot(centre[0] - c2[0], centre[1] - c2[1]) < 3 * self.px_per_mm for _, _, c2 in out):
+                continue
+            out.append((d, contour_full, centre))
+        out.sort(key=lambda t: -t[0].shape.area)
+        return out
+
+    def _pool(self, keep_file=None):
+        taken = {e["file"] for e in self.entries if e["decision"] in ("auto", "confirmed") and e["file"]}
+        taken.discard(keep_file)
+        return [c for c in self.pool_all if c.file not in taken]
+
+    def _score(self, d, pool):
+        """Outline difference to every pooled file, best first: [(candidate, diff)]."""
+        if not pool:
+            return []
+        if abs(self.scale_corr - 1.0) > 1e-4:
+            d = cm.rescale_detections([d], self.scale_corr, 0.0)[0]
+        S, _ = cm.shape_scores([d], pool)
+        order = np.argsort(S[0])
+        return [(pool[j], float(S[0, j])) for j in order if np.isfinite(S[0, j])]
+
+    def _decide(self, ranked, long_piece, exclude=(), nviews=1):
+        """Best file (not taken by another crown on the surface), its lead over the best
+        different case (or over 'no file'), and a status.
+
+        One view of a single crown is judged more strictly than a whole board (no other crowns
+        to rule alternatives out): on the training photos a lead of 0.06 mm was needed before no
+        wrong case was accepted. After the crown is turned over, the two views together are
+        far more telling, so the usual lead applies again."""
+        ok_diff, ok_margin = self.limits
+        if nviews >= 2:
+            ok_margin = ok_margin * 1.5
+        else:
+            ok_diff, ok_margin = ok_diff * 0.9, ok_margin * 3.0
+        ok_diff, ok_margin = cm.accept_limits(ok_diff, ok_margin, long_piece)
+        unm = 0.30 * (1.35 if long_piece else 1.0) * (0.8 if nviews >= 2 else 1.0)
+        ranked = [(c, v) for c, v in ranked if c.file not in exclude]
+        if not ranked or ranked[0][1] > unm:
+            return None, 0.0, "none", ranked
+        best, diff = ranked[0]
+        alt = next((v for c, v in ranked[1:] if c.case != best.case), unm + 0.1)
+        margin = alt - diff
+        return best, margin, ("ok" if diff <= ok_diff and margin >= ok_margin else "review"), ranked
+
+    def _analyse(self, f):
+        if self.bg_lab is None or (self.relearn and not self.tracks):
+            self._learn_empty(f)  # first still picture (crowns already lying there are painted out)
+        objs = self._objects(f)
+        with self.lock:
+            if self.bg_lab is not None and len(objs) > 12:
+                self.status, self.hint = "Lighting changed", "Learning the empty surface again: clear the surface for a moment."
+                self.reset_background()
+                return
+            px = self.px_per_mm
+            # match what's on the surface now with the crowns seen before, by position
+            unmatched = list(range(len(objs)))
+            keep = []
+            # a crown turned over or nudged usually lands within ~25 mm of where it was
+            for e in sorted(self.tracks, key=lambda t: -t["id"]):
+                best_k, best_d = None, 25.0 * px
+                for k in unmatched:
+                    dist = float(np.hypot(objs[k][2][0] - e["centre"][0], objs[k][2][1] - e["centre"][1]))
+                    if dist < best_d:
+                        best_k, best_d = k, dist
+                if best_k is None:
+                    self._finish(e)  # taken away
+                    continue
+                unmatched.remove(best_k)
+                d, contour, centre = objs[best_k]
+                moved = best_d > 2.0 * px
+                patch = self._patch(f, centre)
+                looks_different = float(np.mean(np.abs(patch - e["_patch"]))) > 8.0
+                e["centre"], e["contour"], e["_patch"] = centre, contour, patch
+                if moved or looks_different:
+                    if e["status"] == "review" and not e["flipped"] and e["decision"] is None:
+                        self._add_view(e, d)  # turned over: a second look
+                    else:
+                        self._new_look(e, d)  # moved or turned: look again
+                keep.append(e)
+            self.tracks = keep
+            for k in unmatched:
+                d, contour, centre = objs[k]
+                e = dict(id=self.next_id, t=datetime.now().strftime("%H:%M:%S"), decision=None, flipped=False,
+                         centre=centre, contour=contour, length=round(d.shape.length, 1), _patch=self._patch(f, centre))
+                self.next_id += 1
+                self.entries.append(e)
+                self.tracks.append(e)
+                self._new_look(e, d)
+                self.current = e
+            self._settle()
+            if not self.tracks:
+                self.status, self.hint = "Place a crown", ""
+                self.current = None
+            elif self.current not in self.tracks:
+                self.current = self.tracks[-1]
+            self._set_status()
+
+    def _patch(self, f, centre):
+        """A small picture of the crown and its surroundings, to notice when it was touched."""
+        half = int(15 * self.px_per_mm)
+        x, y = int(centre[0]), int(centre[1])
+        crop = f[max(0, y - half):y + half, max(0, x - half):x + half]
+        if crop.size == 0:
+            return np.zeros((48, 48), np.float32)
+        g = cv2.cvtColor(cv2.resize(crop, (48, 48), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        return g.astype(np.float32)
+
+    def _new_look(self, e, d):
+        e["_det"] = d
+        ranked = self._score(d, self._pool(keep_file=e.get("file") if e["decision"] in ("auto", "confirmed") else None))
+        e["views"] = [{c.file: v for c, v in ranked}]
+        e["_ranked"] = ranked
+        e["flipped"] = False
+
+    def _add_view(self, e, d):
+        """The same crown, other side up: average both views' differences per file."""
+        ranked2 = {c.file: (c, v) for c, v in self._score(d, self._pool())}
+        combined = [(ranked2[f][0], 0.5 * (v1 + ranked2[f][1])) for f, v1 in e["views"][0].items() if f in ranked2]
+        combined.sort(key=lambda t: t[1])
+        e["views"].append({c.file: v for c, v in ranked2.values()})
+        e["_ranked"] = combined
+        e["_det"] = d
+        e["flipped"] = True
+        self.current = e
+
+    def _settle(self):
+        """Give each crown on the surface its best file, without two crowns sharing a file:
+        the most clear-cut crowns choose first."""
+        order = []
+        for e in self.tracks:
+            if e["decision"] in ("confirmed", "nofile"):
+                continue
+            best, margin, status, _ = self._decide(e["_ranked"], e["length"] > 15, nviews=len(e["views"]))
+            order.append((margin, e))
+        taken = {e["file"] for e in self.tracks if e["decision"] == "confirmed" and e.get("file")}
+        for _, e in sorted(order, key=lambda t: -t[0]):
+            best, margin, status, ranked = self._decide(e["_ranked"], e["length"] > 15, exclude=taken, nviews=len(e["views"]))
+            e.update(file=best.file if best else "", case=best.case if best else "", shade=best.shade if best else "",
+                     diff=round(ranked[0][1], 3) if ranked else None, margin=round(margin, 3), status=status,
+                     alts=[dict(file=c.file, case=c.case, shade=c.shade, diff=round(v, 3)) for c, v in ranked[:5]])
+            if best:
+                taken.add(best.file)
+
+    def _set_status(self):
+        e = self.current
+        if e is None:
+            return
+        n = len(self.tracks)
+        many = f" ({n} crowns on the surface)" if n > 1 else ""
+        if e["decision"] == "confirmed":
+            self.status, self.hint = "Confirmed" + many, "Take the crown away and place the next one."
+        elif e["status"] == "ok":
+            self.status, self.hint = "Matched" + many, ""
+        elif e["status"] == "review" and not e["flipped"]:
+            self.status, self.hint = "Check" + many, "Two cases are close. Turn the crown upside down for a second look."
+        elif e["status"] == "review":
+            self.status, self.hint = "Check" + many, "Still close after the second look. Pick the case below."
+        else:
+            out_of_range = getattr(self, "range_note", "")
+            self.status, self.hint = "No matching file" + many, ("No STL file from the chosen dates fits this crown." +
+                                                                  (" " + out_of_range if out_of_range else ""))
+
+    def _finish(self, e):
+        """The crown was taken away: a confident match is confirmed automatically."""
+        if e["decision"] is None:
+            e["decision"] = "auto" if e.get("status") == "ok" else ("nofile" if e.get("status") == "none" else "skipped")
+            self._save()
+        if e["decision"] in ("auto", "confirmed"):
+            self._learn_scale(e)
+        if self.current is e:
+            self.current = None
+
+    def _learn_scale(self, e):
+        """Nudge the size correction towards what fits this confirmed crown best."""
+        d, c = e.get("_det"), next((c for c in self.pool_all if c.file == e.get("file")), None)
+        if d is None or c is None:
+            return
+        P = np.array([sh.sig for _, sh in c.poses])
+        best = min(((float(cm.sig_rms(d.shape.sig * sc, P)[0].min()), sc) for sc in np.arange(0.90, 1.101, 0.005)))
+        self.scale_corr = float(np.clip(0.8 * self.scale_corr + 0.2 * best[1], 0.88, 1.08))
+
+    def _objects_without_bg(self, f):
+        saved = self.bg_small
+        self.bg_small = None
+        try:
+            return self._objects(f)
+        finally:
+            self.bg_small = saved
+
+    # ---- user actions
+    def confirm(self, entry_id=None, file=None, case=None, skip=False):
+        """Confirm an entry (the shown one by default) as a file, as the best file of a case, or skip it."""
+        with self.lock:
+            e = next((x for x in self.entries if x["id"] == entry_id), None) if entry_id else (self.current or (self.entries[-1] if self.entries else None))
+            if e is None:
+                raise RuntimeError("No crown to confirm.")
+            if skip:
+                e.update(decision="skipped")
+                if e in self.tracks:
+                    e["decision"] = "skipped"
+                self._save()
+                return self._public(e)
+            if case and not file:
+                pool = {c.file: c for c in self._pool(keep_file=e.get("file"))}
+                options = [a["file"] for a in e.get("alts", []) if a["case"] == case and a["file"] in pool]
+                options += [f for f, c in pool.items() if c.case == case and f not in options]
+                if not options:
+                    raise RuntimeError(f"Case {case} has no unconfirmed STL file in the chosen dates.")
+                file = options[0]
+            c = next((c for c in self.pool_all if c.file == file), None)
+            if c is None:
+                raise RuntimeError(f"{file} isn't among the STL files.")
+            e.update(decision="confirmed", file=c.file, case=c.case, shade=c.shade, status="ok")
+            self._settle()
+            self._set_status()
+            self._save()
+            return self._public(e)
+
+    def undo(self):
+        with self.lock:
+            done = [e for e in self.entries if e["decision"] in ("auto", "confirmed", "nofile", "skipped")]
+            if not done:
+                raise RuntimeError("Nothing to undo.")
+            e = done[-1]
+            e["decision"] = None if e in self.tracks else "skipped"
+            if e in self.tracks:
+                self._settle()
+            self._save()
+            return self._public(e)
+
+    # ---- output
+    def _public(self, e):
+        return {k: v for k, v in e.items() if k not in ("views", "contour", "centre") and not k.startswith("_")} if e else None
+
+    def state(self):
+        with self.lock:
+            confirmed = [e for e in self.entries if e["decision"] in ("auto", "confirmed")]
+            taken = {e["file"] for e in confirmed}
+            return dict(running=self.running, status=self.status, hint=self.hint, px_per_mm=round(self.px_per_mm, 2),
+                        current=self._public(self.current), on_surface=len(self.tracks),
+                        entries=[self._public(e) for e in self.entries[-12:]][::-1],
+                        confirmed=len(confirmed), unconfirmed=sum(1 for e in self.entries if e["decision"] == "skipped"),
+                        files_left=len([c for c in self.pool_all if c.file not in taken]), files_total=len(self.pool_all),
+                        ms=round(self.timing * 1000), session_file=str(self.session_file),
+                        source_done=bool(getattr(self.src, "done", False)), focus=self.get_focus(),
+                        sharpness=round(self.focus_score), surface_learned=self.bg_lab is not None,
+                        scale_corr=round(self.scale_corr, 3))
+
+    def _render(self, f):
+        """Picture for the live view: every crown's outline in its status colour, with its case."""
+        scale = min(1.0, 1280 / f.shape[1])
+        img = cv2.resize(f, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        col = {"ok": (60, 200, 60), "review": (0, 165, 255), "none": (48, 59, 255)}
+        with self.lock:
+            tracks = list(self.tracks)
+            cur = self.current
+        for e in tracks:
+            if e.get("contour") is None:
+                continue
+            c = (e["contour"] * scale).astype(np.int32)
+            status = "ok" if e["decision"] == "confirmed" else e.get("status")
+            k = col.get(status, (220, 220, 220))
+            cv2.polylines(img, [c], True, (0, 0, 0), 7)
+            cv2.polylines(img, [c], True, k, 4 if e is cur else 3)
+            x, y, w, h = cv2.boundingRect(c)
+            label = e.get("case") or "no file"
+            org = (x, max(28, y - 12))
+            cv2.putText(img, label, org, cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 7)
+            cv2.putText(img, label, org, cv2.FONT_HERSHEY_SIMPLEX, 1.0, k, 2)
+            if e.get("case"):
+                row = f"row {e['case'][-3]}xx"
+                cv2.putText(img, row, (x, y + h + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 6)
+                cv2.putText(img, row, (x, y + h + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        for (x0, y0, x1, y1) in self.marker_boxes:
+            cv2.rectangle(img, (int(x0 * scale), int(y0 * scale)), (int(x1 * scale), int(y1 * scale)), (120, 120, 120), 1)
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 78])
+        if ok:
+            with self.lock:
+                self.view_jpg = buf.tobytes()
+
+    def _save(self):
+        try:
+            self.session_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.session_file, "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["time", "crown", "result", "case", "file", "outline difference", "lead", "second look"])
+                for e in self.entries:
+                    w.writerow([e["t"], e["id"], {"auto": "matched automatically", "confirmed": "confirmed by hand",
+                                                  "nofile": "no file", "skipped": "skipped"}.get(e["decision"], "on camera"),
+                                e.get("case", ""), e.get("file", ""), e.get("diff", ""), e.get("margin", ""),
+                                "yes" if e.get("flipped") else ""])
+        except OSError:
+            pass
