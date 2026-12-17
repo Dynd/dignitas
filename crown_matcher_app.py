@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "1.0.0"
+VERSION = "1.3.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -79,16 +79,18 @@ REPORT_CACHE = DATA_DIR / "report_cache.json"
 RUNNING_FILE = DATA_DIR / "running.json"
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 TOKEN = secrets.token_urlsafe(24)  # every API call must carry this; blocks other web pages
+STOP_KEY = secrets.token_urlsafe(16)  # lets a newer copy of the program close this one
 DISPLAY_MAX = 2200                 # longest side of the image sent to the viewer
 
-DEFAULT_STL_DIR = r"Z:\Core Files Alpha\Milled Cases"
-SETTINGS_VERSION = 2
+DEFAULT_STL_DIR = "Z:\\Core Files Alpha\\Milled Cases"
+SETTINGS_VERSION = 3
 
 DEFAULTS = {
     "photo": "", "stl_dir": DEFAULT_STL_DIR, "reports_dir": "",
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
-    "background": "plain", "scale_mode": "mat", "px_per_mm": 8.0,
+    "units": "mm", "board_auto": True,
+    "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
 }
 
@@ -106,21 +108,33 @@ def save_json(path, obj):
     Path(path).write_text(json.dumps(obj, indent=1))
 
 
+def _norm_path(p):
+    return str(p or "").replace("\\\\", "\\").rstrip("\\/ ").lower()
+
+
+OLD_STL_DEFAULTS = {_norm_path(r"Z:\Core Files Alpha\Nest"), _norm_path(r"Z:\Core Files Alpha\Milled Cases"), ""}
+
+
 def load_settings():
     saved = load_json(SETTINGS_FILE, {})
-    if saved.get("v") != SETTINGS_VERSION:  # earlier versions: drop values whose meaning changed
-        if saved.get("stl_dir") in (r"Z:\Core Files Alpha\Nest", ""):
+    if saved.get("v") != SETTINGS_VERSION:
+        # earlier versions: an old default STL folder (including the doubled-backslash one) and
+        # the experimental options are reset, so this version's defaults apply once
+        if _norm_path(saved.get("stl_dir")) in OLD_STL_DEFAULTS:
             saved.pop("stl_dir", None)
-        for k in ("use_shade", "use_reports", "reports_dir"):
+        for k in ("use_shade", "use_reports", "background", "board_auto"):
             saved.pop(k, None)
-    return dict(DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS})
+    out = dict(DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS})
+    out["stl_dir"] = str(out["stl_dir"]).replace("\\\\", "\\")
+    return out
 
 
 def thresholds(sensitivity):
-    """Slider 0 (strict) .. 100 (lenient) -> auto-accept limits. 50 = the tested defaults."""
+    """Slider 0 (strict) .. 100 (lenient) -> auto-accept limits: the largest outline difference
+    (mm) and the smallest lead (mm) over the next-best case."""
     s = min(max(float(sensitivity), 0.0), 100.0)
     lerp = lambda a, b, c: (a + (b - a) * s / 50) if s <= 50 else (b + (c - b) * (s - 50) / 50)
-    return round(lerp(0.90, 0.80, 0.70), 3), round(lerp(0.10, 0.04, 0.01), 3)
+    return round(lerp(0.12, 0.16, 0.22), 3), round(lerp(0.08, 0.04, 0.015), 3)
 
 
 def resolve_photo(text):
@@ -212,6 +226,67 @@ class Job:
 JOB = Job()
 
 
+class Prep:
+    """Gets the chosen day's STL files ready in the background (listing the folder and
+    preparing each file's outlines), so pressing Match doesn't wait for it."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.key, self.thread = None, None
+        self.state, self.text, self.files, self.lib, self.error = "idle", "", [], None, None
+
+    def status(self):
+        with self.lock:
+            return {"state": self.state, "text": self.text, "count": len(self.files), "error": self.error}
+
+    def start(self, stl_dir, day):
+        key = (str(stl_dir), str(day))
+        with self.lock:
+            if self.key == key and self.state in ("running", "ready"):
+                return
+            self.key, self.state, self.text, self.files, self.lib, self.error = key, "running", "Looking for STL files", [], None, None
+        t = threading.Thread(target=self._work, args=(key,), daemon=True)
+        self.thread = t
+        t.start()
+
+    def _say(self, key, **kw):
+        with self.lock:
+            if self.key == key:
+                for k, v in kw.items():
+                    setattr(self, k, v)
+
+    def _work(self, key):
+        stl_dir, day = key
+        try:
+            d = date.fromisoformat(day)
+            if not Path(stl_dir).is_dir():
+                raise RuntimeError(f"STL folder not found: {stl_dir}")
+            files = cm.list_stl_files(stl_dir, d, progress=lambda seen, n: self._say(
+                key, text=f"Looking for STL files: {seen:,} checked, {n} from these days"))
+            self._say(key, files=files, text=f"Preparing {len(files)} STL files")
+            lib = cm.build_library(stl_dir, cache_dir=CACHE_DIR, files=files, progress=lambda k, n: self._say(
+                key, text=f"Preparing STL files {k} of {n}"))
+            self._say(key, lib=lib, state="ready", text=f"{len(files)} STL files ready")
+        except Exception as e:
+            self._say(key, state="error", error=str(e), text=str(e))
+
+    def get(self, stl_dir, day, wait_say):
+        """Library for this folder/day: reuse the background work, waiting for it if needed."""
+        self.start(stl_dir, day)
+        while True:
+            with self.lock:
+                st, text, lib, files, err = self.state, self.text, self.lib, list(self.files), self.error
+            if st == "ready":
+                return files, lib
+            if st == "error":
+                raise RuntimeError(err)
+            wait_say(text)
+            time.sleep(0.3)
+
+
+PREP = Prep()
+
+
 class _ThreadRouter(io.TextIOBase):
     """sys.stdout replacement: output printed by a matching job goes to that job's activity
     log; everything else still goes to the console window."""
@@ -264,9 +339,7 @@ def run_job(cfg):
 def _run(job, cfg):
     use_shade, use_reports = bool(cfg.get("use_shade")), bool(cfg.get("use_reports"))
     photo = resolve_photo(cfg["photo"])
-    out_root = Path(cfg["out_dir"].strip().strip('"'))
-    run_dir = out_root / datetime.now().strftime("%Y-%m-%d %H%M%S")
-    run_dir.mkdir(parents=True, exist_ok=True)
+    out_root = Path(str(cfg["out_dir"]).strip().strip('"'))
     stl_dir = str(cfg.get("stl_dir") or "").strip().strip('"')
     if not stl_dir or not Path(stl_dir).is_dir():
         raise RuntimeError(f"STL folder not found: {stl_dir or '(not set)'}")
@@ -274,27 +347,25 @@ def _run(job, cfg):
         day = date.fromisoformat(str(cfg.get("day")))
     except ValueError:
         raise RuntimeError("Choose a day.") from None
-    span = f"{(day - timedelta(days=1)):%b %d} and {day:%b %d}"
+    a, b = cm.day_window(day)
+    span = f"{a:%a %b %d} - {(b - timedelta(days=1)):%a %b %d}"
+    run_dir = out_root / datetime.now().strftime("%Y-%m-%d %H%M%S")
+    run_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. candidate list: only STL files saved on the chosen day and the day before
-    job.say(stage=f"Looking for STL files from {span}", progress=0.03)
-    files = cm.list_stl_files(stl_dir, day)
+    # 1. candidate files (usually already prepared in the background)
+    files, lib = PREP.get(stl_dir, str(day), lambda t: job.say(stage=t, progress=0.1))
     job.say(line=f"{len(files)} STL files from {span} in {stl_dir}")
     if not files:
         raise RuntimeError(f"No STL files from {span} were found in {stl_dir}. Check the day and the folder.")
-    progress_lib = lambda k, n: job.say(stage=f"Preparing STL outlines {k + 1} of {n}", progress=0.2 + 0.4 * k / max(n, 1))
     if use_reports:  # experimental: keep only parts listed in the nesting reports
         rdir = str(cfg.get("reports_dir") or "").strip().strip('"')
         if not rdir or not Path(rdir).is_dir():
             raise RuntimeError(f"Nesting reports folder not found: {rdir or '(not set)'}. "
                                "Set it under Advanced, or turn off Nesting reports.")
-        job.say(stage="Reading nesting reports", progress=0.06)
-        nests = nr.scan_reports(rdir, day, REPORT_CACHE, log=lambda m: job.say(line=m),
-                                progress=lambda k, n: job.say(stage=f"Reading nesting reports {k + 1} of {n}",
-                                                              progress=0.06 + 0.1 * k / max(n, 1)))
+        job.say(stage="Reading nesting reports", progress=0.3)
+        nests = nr.scan_reports(rdir, day, REPORT_CACHE, log=lambda m: job.say(line=m))
         if not nests:
             raise RuntimeError(f"No nesting reports from {span} were found in {rdir}.")
-        job.say(stage="Matching report parts to STL files", progress=0.17)
         entries, report_rows = nr.build_entries(nests, files, log=lambda m: job.say(line=m))
         batch_dir = run_dir / "batch"
         batch_dir.mkdir(exist_ok=True)
@@ -306,52 +377,52 @@ def _run(job, cfg):
         job.notes = [f"{r['nest_id']}  {r['filename']}: {r['notes']}" for r in report_rows if r["notes"]]
         if not entries:
             raise RuntimeError(f"None of the parts in the reports match an STL file from {span}.")
-        lib = cm.build_library(batch_dir, cache_dir=CACHE_DIR, progress=progress_lib)
-    else:
-        lib = cm.build_library(stl_dir, cache_dir=CACHE_DIR, files=files, progress=progress_lib)
+        lib = cm.build_library(batch_dir, cache_dir=CACHE_DIR)
     if not lib:
         raise RuntimeError("None of those STL files has a 7-digit case number in its name.")
+    lib = [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks))
+           for c in lib]  # private copy: outlines get prepared for this photo
     cases = len({c.case for c in lib})
-    job.say(line=f"{len(lib)} candidate parts, {cases} cases")
+    job.say(line=f"{len(lib)} candidate files, {cases} cases")
 
-    # 2. photo
-    job.say(stage="Reading the photo", progress=0.62, line=f"Photo: {photo}")
+    # 2. photo -> crowns -> matches
+    job.say(stage="Reading the photo", progress=0.5, line=f"Photo: {photo}")
     img = cm.imread(photo)
     if img is None:
         raise RuntimeError(f"Could not open the photo {photo}.")
-    if cfg["scale_mode"] == "mat":
-        try:
-            rect, keepout = cm.rectify(img, float(cfg["mat_w"]), float(cfg["mat_h"]), float(cfg["marker"]),
-                                       float(cfg["margin"]))
-        except RuntimeError as e:
-            raise RuntimeError(f"{e}. Make sure all four corner markers are in the photo, "
-                               "or switch Scale to Fixed under Advanced.") from None
-    else:
-        s = cm.PPM / float(cfg["px_per_mm"])
-        rect, keepout = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC), None
-    job.say(stage="Finding crowns in the photo", progress=0.68)
-    dets = cm.detect(rect, cm.PPM, keepout, texture_mm=1.5 if cfg["background"] == "carbon" else 0.3)
+    ok_diff, ok_margin = thresholds(cfg["sensitivity"])
+    refs = load_json(SHADE_FILE, {}) if use_shade else None
+    job.say(stage="Finding crowns and matching them to files", progress=0.6)
+    try:
+        res = cm.analyse(img, lib,
+                         board_mm=None if cfg.get("board_auto", True) or cfg["scale_mode"] != "mat"
+                         else (float(cfg["mat_w"]), float(cfg["mat_h"])),
+                         marker=float(cfg["marker"]), margin=float(cfg["margin"]),
+                         px_per_mm=float(cfg["px_per_mm"]) if cfg["scale_mode"] == "fixed" else None,
+                         background=cfg.get("background", "auto"), use_color=use_shade, refs=refs or None,
+                         ok_diff=ok_diff, ok_margin=ok_margin, log=lambda m: job.say(line=m))
+    except RuntimeError as e:
+        raise RuntimeError(f"{e}. Make sure all four corner markers are in the photo.") from None
+    rect, dets, rows, info = res["rect"], res["dets"], res["rows"], res["info"]
     if not dets:
         raise RuntimeError("No crowns were found in the photo. Check the lighting and the Background setting.")
-    job.say(line=f"{len(dets)} crowns found in the photo")
-
-    # 3. matching (outline always; shade only when the experimental option is on)
-    ok_iou, ok_margin = thresholds(cfg["sensitivity"])
-    job.say(stage="Matching crowns to cases", progress=0.75)
-    rows, _, learned = cm.run_matching(dets, lib, use_color=use_shade, ok_iou=ok_iou, ok_margin=ok_margin)
     looks = {}
     if use_shade:
-        if learned:
+        if res["learned"]:
             saved = load_json(SHADE_FILE, {})
-            saved.update(learned)
+            saved.update(res["learned"])
             save_json(SHADE_FILE, saved)
         refs = load_json(SHADE_FILE, {})
         for d in dets:
             if d.lab is not None and refs:
                 looks[d.idx] = min(refs, key=lambda sh: float(np.linalg.norm(d.lab - np.asarray(refs[sh]))))
-    mode = "shape"
+    no_file = sum(1 for r in rows if r["status"] == "UNMATCHED")
+    if no_file:
+        job.say(line=f"{no_file} crowns have no matching STL file")
+    if info["files_without_crown"]:
+        job.say(line=f"{len(info['files_without_crown'])} files were not matched to any crown")
 
-    # 4. save + prepare the viewer
+    # 3. save + prepare the viewer
     job.say(stage="Saving results", progress=0.95)
     cm.write_csv(rows, run_dir / "matches.csv")
     cm.annotate(rect, dets, rows, run_dir / "annotated.jpg")
@@ -366,9 +437,10 @@ def _run(job, cfg):
                            area_mm2=round(d.shape.area, 1), looks_like=looks.get(d.idx, ""), decision=None))
     with job.lock:
         job.ctx = dict(rect=rect, dets=dets, rows=rows, lib=lib, run_dir=run_dir, jpg=jpg)
-        job.result = dict(mode=mode, crowns=crowns, image={"w": disp.shape[1], "h": disp.shape[0]},
+        job.result = dict(mode="shape", crowns=crowns, image={"w": disp.shape[1], "h": disp.shape[0]},
                           run_dir=str(run_dir), photo=str(photo), candidates=len(lib), cases=cases, span=span,
-                          thresholds={"iou": ok_iou, "margin": ok_margin})
+                          files_without_crown=info["files_without_crown"], scale=info["scale"],
+                          textured=info.get("textured"), thresholds={"diff": ok_diff, "margin": ok_margin})
         job.version += 1
     job.say(line=f"Saved to {run_dir}")
 
@@ -382,12 +454,12 @@ def apply_decision(det, cand):
         if row["det"] != det:
             continue
         if cand is None:
-            upd = dict(status="NO MATCH", case="", shade="", file="", nest_id="", part_id="", cand=None, iou=0)
+            upd = dict(status="NO MATCH", case="", shade="", file="", nest_id="", part_id="", cand=None, diff=None)
         else:
             k = ctx["lib"][int(cand)]
-            iou = next((a["iou"] for a in row.get("alts", []) if a["cand"] == int(cand)), 0)
+            diff = next((a["diff"] for a in row.get("alts", []) if a["cand"] == int(cand)), None)
             upd = dict(status="CONFIRMED", case=k.case, shade=k.shade, file=k.file, nest_id=k.nest_id,
-                       part_id=k.part_id, cand=int(cand), iou=iou)
+                       part_id=k.part_id, cand=int(cand), diff=diff)
         row.update(upd)
         crown.update(upd)
         crown["decision"] = "none" if cand is None else "confirmed"
@@ -395,7 +467,7 @@ def apply_decision(det, cand):
     raise RuntimeError(f"Crown {det} is not in the results.")
 
 
-def export(ok_iou, ok_margin):
+def export(ok_diff, ok_margin):
     ctx = JOB.ctx
     if not ctx:
         raise RuntimeError("There are no results to export yet.")
@@ -403,7 +475,8 @@ def export(ok_iou, ok_margin):
     for row in ctx["rows"]:
         r = dict(row)
         if r["status"] in ("OK", "REVIEW"):  # slider may have moved since the run
-            r["status"] = "OK" if r["iou"] >= ok_iou and r["margin"] >= ok_margin else "REVIEW"
+            lim_d, lim_m = cm.accept_limits(ok_diff, ok_margin, r.get("long"))
+            r["status"] = "OK" if r.get("diff") is not None and r["diff"] <= lim_d and r["margin"] >= lim_m else "REVIEW"
         rows.append(r)
     run_dir = ctx["run_dir"]
     cm.write_csv(rows, run_dir / "matches.csv")
@@ -414,7 +487,7 @@ def export(ok_iou, ok_margin):
             by_case.setdefault(r["case"], []).append(str(r["det"]))
     with open(run_dir / "sort_list.csv", "w", newline="") as f:  # one line per case for the sorting bench
         w = csv.writer(f)
-        w.writerow(["case", "crowns on mat"])
+        w.writerow(["case", "crowns on the board"])
         for case in sorted(by_case):
             w.writerow([case, " ".join(by_case[case])])
     return {"run_dir": str(run_dir), "files": ["matches.csv", "annotated.jpg", "sort_list.csv"]}
@@ -466,17 +539,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         if u.path == "/ping":  # lets a second launch find this window instead of starting another
             return self._send(200, {"app": "crown-matcher", "version": VERSION})
+        if u.path == "/stop":  # a newer version is starting: hand over (key from running.json)
+            if q.get("key") == STOP_KEY:
+                self._send(200, {"stopping": True})
+                threading.Timer(0.3, lambda: os._exit(0)).start()
+                return
+            return self._send(403, {"error": "forbidden"})
         if not self._ok_origin(q):
             return self._send(403, {"error": "forbidden"})
         try:
             if u.path == "/api/settings":
-                return self._send(200, dict(load_settings(), day=str(date.today())))
+                # default day: the previous workday - crowns out of the oven today were designed
+                # and milled the workday before (and the one before that)
+                return self._send(200, dict(load_settings(), day=str(cm.previous_workday(date.today())),
+                                            today=str(date.today()), version=VERSION))
             if u.path == "/api/job":
                 since = int(q.get("since", 0))
                 with JOB.lock:
                     return self._send(200, {"state": JOB.state, "stage": JOB.stage, "progress": JOB.progress,
                                             "error": JOB.error, "log": JOB.log[since:], "log_len": len(JOB.log),
                                             "notes": JOB.notes, "version": JOB.version})
+            if u.path == "/api/prep":
+                return self._send(200, PREP.status())
             if u.path == "/api/result":
                 return self._send(200, JOB.result or {})
             if u.path == "/api/image":
@@ -507,6 +591,10 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/browse":
                 p = native_pick(body.get("kind", "folder"), body.get("initial", ""))
                 return self._send(200, {"available": p is not None, "path": p or ""})
+            if u.path == "/api/prepare":
+                if body.get("stl_dir") and body.get("day"):
+                    PREP.start(str(body["stl_dir"]).strip().strip('"'), str(body["day"]))
+                return self._send(200, PREP.status())
             if u.path == "/api/run":
                 if JOB.state == "running":
                     return self._send(409, {"error": "A match is already running."})
@@ -518,12 +606,12 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/review":
                 return self._send(200, apply_decision(int(body["det"]), body.get("cand")))
             if u.path == "/api/export":
-                return self._send(200, export(float(body["ok_iou"]), float(body["ok_margin"])))
+                return self._send(200, export(float(body["ok_diff"]), float(body["ok_margin"])))
             if u.path == "/api/markers":  # Letter sheet of the four markers, opened ready to print
                 dest = Path(str(body.get("out_dir") or DEFAULTS["out_dir"]).strip().strip('"'))
                 dest.mkdir(parents=True, exist_ok=True)
                 pdf = dest / "Crown Matcher markers.pdf"
-                cm.marker_sheet_pdf(pdf, float(body.get("marker") or 30), board_inset=float(body.get("margin") or 12))
+                cm.marker_sheet_pdf(pdf, 30.0)  # always printed at the true size
                 opened = True
                 try:
                     open_in_explorer(pdf)
@@ -549,7 +637,7 @@ def free_port(preferred=8765):
 
 
 def already_running():
-    """If Crown Matcher is already open, return its address."""
+    """If Crown Matcher is already open, return (address, its version)."""
     info = load_json(RUNNING_FILE, {})
     port = info.get("port")
     if not port:
@@ -557,11 +645,28 @@ def already_running():
     try:
         import urllib.request
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/ping", timeout=1.5) as r:
-            if json.loads(r.read()).get("app") == "crown-matcher":
-                return f"http://127.0.0.1:{port}/"
+            j = json.loads(r.read())
+            if j.get("app") == "crown-matcher":
+                return f"http://127.0.0.1:{port}/", j.get("version"), info
     except (OSError, ValueError):
         pass
     return None
+
+
+def stop_old(info):
+    """Close an older copy that is still running, so its stale program code isn't used."""
+    import urllib.request
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{info['port']}/stop?key={info.get('stop', '')}", timeout=2).read()
+    except (OSError, ValueError):
+        pass
+    for _ in range(20):
+        time.sleep(0.25)
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{info['port']}/ping", timeout=0.5).read()
+        except OSError:
+            return True
+    return False
 
 
 def main():
@@ -572,13 +677,29 @@ def main():
             ctypes.windll.kernel32.SetConsoleTitleW("Crown Matcher")
     existing = None if os.environ.get("CM_PORT") else already_running()
     if existing:
-        print(f"Crown Matcher is already open at {existing} - showing it in your browser.")
-        if not os.environ.get("CM_NO_BROWSER"):
-            webbrowser.open(existing)
-        return
+        url, ver, info = existing
+        if ver == VERSION:
+            print(f"Crown Matcher is already open at {url} - showing it in your browser.")
+            if not os.environ.get("CM_NO_BROWSER"):
+                webbrowser.open(url)
+            return
+        print(f"An older copy of Crown Matcher ({ver}) is still running - closing it.")
+        if not stop_old(info):
+            pid = info.get("pid")
+            try:  # versions before 1.3 can't be asked to close: end that process directly
+                import signal
+                if pid:
+                    os.kill(int(pid), signal.SIGTERM)
+                    time.sleep(1.0)
+            except (OSError, ValueError):
+                pass
+            if already_running():
+                print("It didn't close. Close its window, then start Crown Matcher again.")
+                time.sleep(8)
+                return
     port = int(os.environ.get("CM_PORT") or free_port())
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    save_json(RUNNING_FILE, {"port": port, "pid": os.getpid()})
+    save_json(RUNNING_FILE, {"port": port, "pid": os.getpid(), "version": VERSION, "stop": STOP_KEY})
     url = f"http://127.0.0.1:{port}/"
     print(f"Crown Matcher {VERSION} is running at {url}\n"
           "Keep this window open while you work. Close it to quit.")
@@ -595,4 +716,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()  # the packaged program prepares STL files on several cores
     main()

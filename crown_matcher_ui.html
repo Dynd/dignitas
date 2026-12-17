@@ -40,7 +40,11 @@ button, input, select { font: inherit; color: inherit; }
 .brand .mark { width: 4px; height: 22px; background: linear-gradient(var(--gold-hi), var(--gold-lo)); }
 .brand .name { font-size: 19px; font-weight: 700; letter-spacing: .01em; }
 .brand .org { color: var(--text-2); font-weight: 600; padding-left: 16px; border-left: 2px solid var(--line-2); }
-.brand .logo { height: 40px; width: auto; display: block; }
+.logoplate { background: #fff; border-radius: 4px; padding: 4px 9px; display: flex; align-items: center; flex: none; }
+.brand .logo { height: 40px; width: auto; display: block; flex: none; }
+.hdrtools { display: flex; gap: 8px; }
+.helpbtn { width: 34px; padding: 0; font-size: 16px; font-weight: 800; }
+.verbanner { background: var(--none); color: #fff; font-weight: 700; padding: 10px 20px; text-align: center; }
 .brand .sep { width: 2px; height: 34px; background: var(--line-2); }
 .hdrbtn { height: 30px; }
 
@@ -195,10 +199,38 @@ details.adv[open] summary { margin-bottom: 14px; }
 .sumtools .btn { flex: 1; }
 
 .find { padding: 12px 20px; border-bottom: 2px solid var(--line); }
+.notice { padding: 12px 20px; border-bottom: 2px solid var(--line); background: rgba(201,88,76,.12); border-left: 4px solid var(--none); }
+.notice b { display: block; font-size: 14px; }
+.notice p { margin: 4px 0 0; color: var(--text-2); font-size: 13px; }
+.notice .btn { margin-top: 8px; }
+.notice.good { background: rgba(127,174,123,.10); border-left-color: var(--ok); }
+.notice ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; max-height: 140px; overflow-y: auto; }
+.notice details summary { cursor: pointer; color: var(--text-2); font-size: 13px; margin-top: 2px; }
+.prep { color: var(--text-2); font-weight: 600; }
+.prep.err { color: var(--none); }
+.dlg.help { max-width: 560px; }
+.dlg.help ol { padding-left: 20px; margin: 8px 0 14px; }
+.dlg.help li { margin-bottom: 6px; }
+.dlg.help h3 { font-size: 14px; margin: 14px 0 4px; }
+dialog#helpDlg { width: min(600px, 94vw); }
 .findrow { display: flex; gap: 6px; }
 #findMsg { min-height: 0; }
 #findMsg:empty { display: none; }
 #findMsg.hit { color: var(--gold-hi); }
+.groups { padding: 10px 20px 12px; border-bottom: 2px solid var(--line); }
+.grouphead { display: flex; justify-content: space-between; align-items: center; font-weight: 700; margin-bottom: 8px; min-height: 28px; }
+.grouphead small { color: var(--text-3); font-weight: 500; }
+.groupgrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.gbtn { height: 44px; border: 2px solid var(--line-2); border-radius: 3px; background: transparent; cursor: pointer; padding: 2px 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; }
+.gbtn b { font-size: 15px; font-weight: 800; }
+.gbtn span { font-size: 11px; color: var(--text-3); font-weight: 600; }
+.gbtn:hover:not(:disabled) { background: var(--hover); }
+.gbtn:disabled { opacity: .35; cursor: default; }
+.gbtn.on { border-color: var(--gold); background: rgba(184,151,90,.14); }
+.gbtn.on b { color: var(--gold-hi); }
+#groupMsg:empty { display: none; }
+#groupMsg { color: var(--gold-hi); font-weight: 600; }
 .list { flex: 1; overflow-y: auto; min-height: 0; }
 .listhead, .row { display: grid; grid-template-columns: 14px 32px 1fr 54px 48px; gap: 8px; align-items: center; padding: 0 20px; }
 .listhead { height: 32px; color: var(--text-2); font-size: 13px; font-weight: 700; border-bottom: 2px solid var(--line); position: sticky; top: 0; background: var(--panel); }
@@ -223,7 +255,8 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 dl.kv dd.big { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
 h4 { margin: 0 0 6px; font-size: 13px; font-weight: 700; color: var(--text); }
 .cands { list-style: none; margin: 0 0 12px; padding: 0; border: 2px solid var(--line); border-radius: 3px; }
-.cand { display: grid; grid-template-columns: 1fr 40px 44px auto; gap: 8px; align-items: center; padding: 6px 8px 6px 10px; border-bottom: 2px solid var(--line); }
+.notecallout { color: var(--review); font-weight: 600; margin: -6px 0 10px; }
+.cand { display: grid; grid-template-columns: 1fr 44px 70px auto; gap: 8px; align-items: center; padding: 6px 8px 6px 10px; border-bottom: 2px solid var(--line); }
 .cand:last-child { border-bottom: 0; }
 .cand.cur { background: var(--raised); }
 .cand .case { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; }
@@ -264,10 +297,14 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 </head>
 <body>
 <header class="bar">
-  <div class="brand"><img class="logo" src="/branding/catalis_logo_dark.png" alt="Catalis Dental Lab Partners"><span class="sep" aria-hidden="true"></span><span class="name">Crown Matcher</span><span class="org">PanAm Dental Laboratory</span></div>
-  <button class="btn gold hdrbtn" id="markersBtn" type="button" title="Opens a Letter-size PDF of the four corner markers">Print markers</button>
+  <div class="brand"><span class="logoplate"><img class="logo" src="data:image/png;base64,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" alt="Catalis Dental Lab Partners" width="139" height="40"></span><span class="sep" aria-hidden="true"></span><span class="name">Crown Matcher</span><span class="org">PanAm Dental Laboratory</span></div>
+  <div class="hdrtools">
+    <button class="btn gold hdrbtn" id="markersBtn" type="button" title="Opens a Letter-size PDF of the four corner markers">Print markers</button>
+    <button class="btn hdrbtn helpbtn" id="helpBtn" type="button" aria-label="Help" title="How to use Crown Matcher">?</button>
+  </div>
 </header>
 
+<div class="verbanner" id="verBanner" hidden></div>
 <div class="app">
   <aside class="setup" aria-label="Setup">
     <div class="scroll">
@@ -290,7 +327,8 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
             <button class="btn step" type="button" id="dayNext" aria-label="Next day">›</button>
             <button class="btn" type="button" id="dayToday">Today</button>
           </div>
-          <p class="hint" id="dayHint">Only STL files saved on this day and the day before are read.</p>
+          <p class="hint" id="dayHint">Only STL files saved on this workday and the workday before are read.</p>
+          <p class="hint prep" id="prepLine" role="status"></p>
         </div>
         <div class="field">
           <label class="lbl" for="out_dir">Output folder</label>
@@ -322,8 +360,12 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
           <p class="warn" id="checkWarn" hidden></p>
         </div>
         <div class="field">
+          <label class="lbl">Units</label>
+          <div class="seg"><label><input type="radio" name="units" value="mm">Metric (mm)</label><label><input type="radio" name="units" value="in">Imperial (in)</label></div>
+        </div>
+        <div class="field">
           <label class="lbl">Background</label>
-          <div class="seg"><label><input type="radio" name="background" value="plain">Matte board</label><label><input type="radio" name="background" value="carbon">Carbon-fibre board</label></div>
+          <div class="seg"><label><input type="radio" name="background" value="auto">Automatic</label><label><input type="radio" name="background" value="plain">Matte</label><label><input type="radio" name="background" value="carbon">Carbon fibre</label></div>
         </div>
         <div class="field">
           <label class="lbl">Scale</label>
@@ -331,16 +373,18 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
           <p class="hint" id="scaleHint"></p>
         </div>
         <div class="field" id="matDims">
-          <p class="hint" style="margin:0 0 8px">Measure the board the markers are stuck on. Inset is the gap from the board edge to each black marker square.</p>
-          <div class="grid2">
-            <span>Board width, mm</span><input type="number" id="mat_w" data-key="mat_w" step="1">
-            <span>Board height, mm</span><input type="number" id="mat_h" data-key="mat_h" step="1">
-            <span>Marker size, mm</span><input type="number" id="marker" data-key="marker" step="0.5">
-            <span>Marker inset, mm</span><input type="number" id="margin" data-key="margin" step="0.5">
+          <div class="grid2"><span>Printed marker, <i class="u">mm</i></span><input type="number" id="marker" data-key="marker" data-len="1" data-outline="1" step="0.1"></div>
+          <p class="hint">Measure one printed marker across its dashed outline. It should be 38 mm (1.50 in); if your printer shrank the sheet, enter what you measure.</p>
+          <label class="check"><input type="checkbox" id="board_auto" data-key="board_auto"><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="#d4b57c" stroke-width="2.4"/></svg></span>
+            <span><b>Measure the board from the markers</b><span class="d">Recommended. No need to measure the board; the markers can sit anywhere near its corners.</span></span></label>
+          <div class="grid2" id="boardDims" hidden>
+            <span>Board width, <i class="u">mm</i></span><input type="number" id="mat_w" data-key="mat_w" data-len="1" step="0.1">
+            <span>Board height, <i class="u">mm</i></span><input type="number" id="mat_h" data-key="mat_h" data-len="1" step="0.1">
+            <span>Marker inset, <i class="u">mm</i></span><input type="number" id="margin" data-key="margin" data-len="1" step="0.1">
           </div>
         </div>
         <div class="field" id="ppmRow" hidden>
-          <div class="grid2"><span>Pixels per mm</span><input type="number" id="px_per_mm" data-key="px_per_mm" step="0.1"></div>
+          <div class="grid2"><span>Pixels per <i class="u">mm</i></span><input type="number" id="px_per_mm" data-key="px_per_mm" data-perlen="1" step="0.1"></div>
         </div>
       </details>
     </div>
@@ -382,14 +426,41 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
         <button class="btn" type="button" id="openBtn" disabled>Open folder</button>
       </div>
     </div>
+    <div class="notice" id="notice" hidden></div>
     <div class="find">
       <div class="findrow"><input type="text" id="findCase" placeholder="Find a case: scan or type the number" spellcheck="false" autocomplete="off" inputmode="numeric" aria-describedby="findMsg"><button class="btn" type="button" id="findClear" hidden>Clear</button></div>
       <p class="hint" id="findMsg" role="status"></p>
+    </div>
+    <div class="groups">
+      <div class="grouphead"><span>Case group <small>(last three digits)</small></span><button class="btn sm" type="button" id="groupClear" hidden>Show all</button></div>
+      <div class="groupgrid" id="groupGrid" role="group" aria-label="Case groups by last three digits"><button class="gbtn" type="button" disabled><b>0xx</b><span>&nbsp;</span></button><button class="gbtn" type="button" disabled><b>1xx</b><span>&nbsp;</span></button><button class="gbtn" type="button" disabled><b>2xx</b><span>&nbsp;</span></button><button class="gbtn" type="button" disabled><b>3xx</b><span>&nbsp;</span></button><button class="gbtn" type="button" disabled><b>4xx</b><span>&nbsp;</span></button><button class="gbtn" type="button" disabled><b>5xx</b><span>&nbsp;</span></button><button class="gbtn" type="button" disabled><b>6xx</b><span>&nbsp;</span></button><button class="gbtn" type="button" disabled><b>7xx</b><span>&nbsp;</span></button><button class="gbtn" type="button" disabled><b>8xx</b><span>&nbsp;</span></button><button class="gbtn" type="button" disabled><b>9xx</b><span>&nbsp;</span></button></div>
+      <p class="hint" id="groupMsg" role="status"></p>
     </div>
     <div class="list" id="list"><div class="listempty">Results appear here after a run.</div></div>
     <div class="detail" id="detail"></div>
   </aside>
 </div>
+
+<dialog id="helpDlg">
+  <form method="dialog">
+    <div class="dlg help">
+      <h2>How to use Crown Matcher</h2>
+      <ol>
+        <li><b>Lay out the crowns</b> on the marker board, any way up and not touching. Keep all four markers in view and take the photo from straight above.</li>
+        <li><b>Choose the photo</b> under Files (or drop it on the viewer). Check the STL folder and the day. The program reads only STL files saved on that workday and the one before (Monday reaches back to Friday).</li>
+        <li><b>Press Match crowns.</b> Each crown is outlined: green = matched, orange = check it, red = no matching STL file.</li>
+        <li><b>Review the orange ones.</b> Click a crown to see its closest cases, then press Enter to accept the suggestion or pick another. N marks "no match".</li>
+        <li><b>Find a case:</b> type or scan a case number and its crowns light up on the photo.</li>
+        <li><b>Case groups:</b> the 0xx to 9xx buttons highlight every crown whose case number's last three digits start with that digit (1927349 is in 3xx), showing those three digits on the photo.</li>
+        <li><b>Save results</b> writes the match list, a labelled photo and a sort list to the output folder.</li>
+      </ol>
+      <h3>Good to know</h3>
+      <p class="hint">Crowns that look alike from above (same tooth, same size) can't always be told apart from the outline alone; those go to review rather than being guessed. A sharp, full-resolution photo with even light gives the clearest outlines. Use <b>Print markers</b> to print the corner markers; measure one under Advanced if your printer may have scaled the page.</p>
+      <p class="hint" id="helpVer"></p>
+    </div>
+    <div class="dlgfoot"><button class="btn solid" value="cancel">Close</button></div>
+  </form>
+</dialog>
 
 <dialog id="fsDlg">
   <form method="dialog">
@@ -407,6 +478,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 <script>
 "use strict";
 const TOKEN = "__CM_TOKEN__";
+const UI_VERSION = "1.3.0";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -420,32 +492,81 @@ async function api(path, body, opts = {}) {
   return data;
 }
 
-const S = {settings: {}, result: null, filter: "all", sel: null, find: null,
+const S = {settings: {}, result: null, filter: "all", sel: null, find: null, group: null,
            view: {x: 0, y: 0, k: 1}, logLen: 0, polling: null};
 
 /* ---------- settings */
-function thresholds(s) {
+function thresholds(s) {  // mirrors the program: largest outline difference and smallest lead, mm
   s = Math.min(Math.max(+s, 0), 100);
   const lerp = (a, b, c) => s <= 50 ? a + (b - a) * s / 50 : b + (c - b) * (s - 50) / 50;
-  return {iou: +lerp(0.90, 0.80, 0.70).toFixed(3), margin: +lerp(0.10, 0.04, 0.01).toFixed(3)};
+  return {diff: +lerp(0.12, 0.16, 0.22).toFixed(3), margin: +lerp(0.08, 0.04, 0.015).toFixed(3)};
 }
+const OUTLINE = 38 / 30;  // the dashed outline around a printed marker is 38 mm for a 30 mm black square
+const imperial = () => S.settings.units === "in";
+function len(mm, fine) {  // a length for display, in the chosen units
+  if (mm === null || mm === undefined || !isFinite(mm)) return "";
+  if (imperial()) return fine ? `${(mm / 25.4).toFixed(4)} in` : `${(mm / 25.4).toFixed(2)} in`;
+  return fine ? `${mm.toFixed(2)} mm` : `${mm.toFixed(1)} mm`;
+}
+function area(mm2) { return imperial() ? `${(mm2 / 645.16).toFixed(3)} in²` : `${Math.round(mm2)} mm²`; }
 let saveTimer;
 function saveSettings() { clearTimeout(saveTimer); saveTimer = setTimeout(() => api("/api/settings", S.settings).catch(() => {}), 400); }
-function readField(el) { return el.type === "checkbox" ? el.checked : el.type === "number" || el.type === "range" ? +el.value : el.value; }
-
-async function loadSettings() {
-  S.settings = await api("/api/settings");
+function toShown(el, v) {  // stored value (mm) -> what the field shows
+  if (v === "" || v === null || v === undefined) return "";
+  let x = +v;
+  if (el.dataset.outline) x *= OUTLINE;
+  if (el.dataset.len && imperial()) x /= 25.4;
+  if (el.dataset.perlen && imperial()) x *= 25.4;
+  return +x.toFixed(imperial() ? 3 : 2);
+}
+function fromShown(el) {
+  let x = +el.value;
+  if (el.dataset.len && imperial()) x *= 25.4;
+  if (el.dataset.perlen && imperial()) x /= 25.4;
+  if (el.dataset.outline) x /= OUTLINE;
+  return x;
+}
+function readField(el) {
+  if (el.type === "checkbox") return el.checked;
+  if (el.dataset.len || el.dataset.perlen) return fromShown(el);
+  return el.type === "number" || el.type === "range" ? +el.value : el.value;
+}
+function showFields() {
   for (const el of $$("[data-key]")) {
     const v = S.settings[el.dataset.key];
-    if (el.type === "checkbox") el.checked = !!v; else el.value = v ?? "";
+    if (el.type === "checkbox") el.checked = !!v;
+    else if (el.dataset.len || el.dataset.perlen) el.value = toShown(el, v);
+    else el.value = v ?? "";
   }
-  for (const name of ["background", "scale_mode"])
+  for (const name of ["background", "scale_mode", "units"])
     for (const r of $$(`input[name=${name}]`)) r.checked = r.value === S.settings[name];
-  S.today = S.settings.day; $("#day").value = S.settings.day; delete S.settings.day;  // the day is not remembered
-  refreshUI();
+  for (const u of $$(".u")) u.textContent = imperial() ? "in" : "mm";
 }
-for (const el of $$("[data-key]")) el.addEventListener("input", () => { S.settings[el.dataset.key] = readField(el); refreshUI(); saveSettings(); });
-for (const r of $$("input[name=background], input[name=scale_mode]")) r.addEventListener("change", () => { S.settings[r.name] = r.value; refreshUI(); saveSettings(); });
+async function loadSettings() {
+  S.settings = await api("/api/settings");
+  if (S.settings.version !== UI_VERSION) {
+    const b = $("#verBanner"); b.hidden = false;
+    b.textContent = `An older copy of Crown Matcher (${S.settings.version || "before 1.3"}) is still running behind this screen. Close every Crown Matcher window, then start it again.`;
+  }
+  $("#helpVer").textContent = `Crown Matcher ${UI_VERSION}`;
+  S.today = S.settings.today; $("#day").value = S.settings.day;
+  for (const k of ["day", "today", "version"]) delete S.settings[k];  // not remembered
+  showFields();
+  refreshUI(); prepare();
+}
+for (const el of $$("[data-key]")) el.addEventListener("input", () => {
+  S.settings[el.dataset.key] = readField(el); refreshUI(); saveSettings();
+  if (el.dataset.key === "stl_dir") prepareSoon();
+});
+for (const r of $$("input[name=background], input[name=scale_mode], input[name=units]")) r.addEventListener("change", () => {
+  S.settings[r.name] = r.value; if (r.name === "units") showFields(); refreshUI(); saveSettings();
+});
+
+/* workdays: the chosen day and the workday before it (Monday reaches back to Friday) */
+const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const asDate = s => new Date(s + "T12:00:00");
+function prevWorkday(d) { const x = new Date(d); do { x.setDate(x.getDate() - 1); } while (x.getDay() === 0 || x.getDay() === 6); return x; }
+function nextWorkday(d) { const x = new Date(d); do { x.setDate(x.getDate() + 1); } while (x.getDay() === 0 || x.getDay() === 6); return x; }
 
 function refreshUI() {
   const st = S.settings;
@@ -456,20 +577,40 @@ function refreshUI() {
   const d = $("#day").value;
   if (d) {
     const fmt = x => x.toLocaleDateString(undefined, {weekday: "short", month: "short", day: "numeric"});
-    const day = new Date(d + "T12:00:00"), prev = new Date(day); prev.setDate(day.getDate() - 1);
-    $("#dayHint").textContent = `Reads only STL files saved ${fmt(prev)} or ${fmt(day)}.`;
+    const day = asDate(d);
+    $("#dayHint").textContent = `Reads only STL files saved ${fmt(prevWorkday(day))} to ${fmt(day)}.`;
+    $("#dayToday").disabled = d === S.today;
+    $("#dayToday").title = d === S.today ? "Already showing today" : "Go back to today";
   }
   const sl = $("#sensitivity");
   sl.style.setProperty("--pct", `${sl.value}%`);
   const th = thresholds(sl.value);
-  let txt = `Auto-accept when the outline fit is at least <em>${Math.round(th.iou * 100)}%</em> and it leads the next case by <em>${Math.round(th.margin * 100)}</em> points.`;
+  let txt = `Auto-accept when a crown's outline differs from its file by at most <em>${len(th.diff, true)}</em> and beats the next case by at least <em>${len(th.margin, true)}</em>.`;
   if (S.result && S.result.mode === "shape") { const c = counts(); txt += ` With this setting: ${c.matched} matched, ${c.review} to review.`; }
   $("#readout").innerHTML = txt;
   $("#matDims").hidden = st.scale_mode !== "mat";
+  $("#boardDims").hidden = !!st.board_auto;
   $("#ppmRow").hidden = st.scale_mode !== "fixed";
   $("#scaleHint").textContent = st.scale_mode === "mat" ? "Reads the four corner markers to correct size and camera tilt." : "Only for a fixed overhead camera that never moves.";
   $("#runBtn").disabled = S.polling !== null || (st.use_reports && !String(st.reports_dir || "").trim());
-  if (S.result) { renderOverlay(); renderList(); renderDetail(); }
+  if (S.result) { renderOverlay(); renderList(); renderDetail(); renderNotice(); renderGroups(); }
+}
+
+/* ---------- getting the day's STL files ready in the background */
+let prepTimer = null, prepSoonTimer = null;
+function prepareSoon() { clearTimeout(prepSoonTimer); prepSoonTimer = setTimeout(prepare, 800); }
+async function prepare() {
+  if (!S.settings.stl_dir || !$("#day").value) return;
+  try { showPrep(await api("/api/prepare", {stl_dir: S.settings.stl_dir, day: $("#day").value})); } catch { return; }
+  clearInterval(prepTimer);
+  prepTimer = setInterval(async () => {
+    try { const st = await api("/api/prep"); showPrep(st); if (st.state !== "running") clearInterval(prepTimer); } catch { clearInterval(prepTimer); }
+  }, 900);
+}
+function showPrep(st) {
+  const el = $("#prepLine");
+  el.className = "hint prep" + (st.state === "error" ? " err" : "");
+  el.textContent = st.state === "idle" ? "" : (st.state === "ready" ? `✓ ${st.text}` : st.text);
 }
 
 /* ---------- browse */
@@ -512,15 +653,18 @@ $("#fsList").addEventListener("click", e => {
 $("#fsUse").addEventListener("click", () => { fsTarget.value = fsCur; fsTarget.dispatchEvent(new Event("input")); $("#fsDlg").close(); });
 
 /* ---------- day */
-function shiftDay(n) {
-  const d = new Date($("#day").value + "T12:00:00"); d.setDate(d.getDate() + n);
-  $("#day").value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  refreshUI();
-}
-$("#dayPrev").addEventListener("click", () => shiftDay(-1));
-$("#dayNext").addEventListener("click", () => shiftDay(1));
-$("#dayToday").addEventListener("click", () => { $("#day").value = S.today; refreshUI(); });
-$("#day").addEventListener("change", refreshUI);
+function setDay(d) { $("#day").value = iso(d); refreshUI(); prepareSoon(); }
+$("#dayPrev").addEventListener("click", () => setDay(prevWorkday(asDate($("#day").value))));
+$("#dayNext").addEventListener("click", () => setDay(nextWorkday(asDate($("#day").value))));
+$("#dayToday").addEventListener("click", () => {
+  setDay(asDate(S.today));
+  toast(`Showing ${asDate(S.today).toLocaleDateString(undefined, {weekday: "long", month: "long", day: "numeric"})}.`);
+});
+$("#day").addEventListener("change", () => {
+  const d = asDate($("#day").value);
+  if (d.getDay() === 0 || d.getDay() === 6) { const w = prevWorkday(d); toast("Weekends are skipped; using the Friday before."); $("#day").value = iso(w); }
+  refreshUI(); prepareSoon();
+});
 
 /* ---------- run */
 $("#runBtn").addEventListener("click", async () => {
@@ -546,7 +690,7 @@ async function poll() {
   if (j.notes.length) $("#activity").classList.add("open");
   if (j.state === "error") { $("#stage").className = "err"; $("#stage").textContent = j.error; $("#activity").classList.add("open"); refreshUI(); return; }
   S.result = await api("/api/result");
-  S.sel = null; S.filter = "all"; S.find = null; $("#findCase").value = ""; $("#findMsg").textContent = ""; $("#findClear").hidden = true;
+  S.sel = null; S.filter = "all"; S.find = null; S.group = null; $("#findCase").value = ""; $("#findMsg").textContent = ""; $("#findClear").hidden = true;
   const img = $("#photoImg");
   img.onload = () => { fit(false); };
   img.src = `/api/image?t=${encodeURIComponent(TOKEN)}&v=${j.version}`;
@@ -555,9 +699,12 @@ async function poll() {
   $("#overlay").setAttribute("width", S.result.image.w); $("#overlay").setAttribute("height", S.result.image.h);
   $("#exportBtn").disabled = false; $("#openBtn").disabled = false;
   const c = counts();
-  $("#stage").textContent = `${S.result.crowns.length} crowns on the board, ${S.result.candidates} STL files (${S.result.cases} cases) from ${S.result.span}.`;
+  $("#stage").textContent = `${S.result.crowns.length} crowns on the board, ${S.result.candidates} STL files (${S.result.cases} cases) from ${S.result.span}.`
+    + (S.result.scale !== 1 ? ` Scale corrected by ${Math.round((S.result.scale - 1) * 100)}% (check the marker size under Advanced).` : "");
   refreshUI();
-  if (c.review) toast(`${c.review} ${c.review === 1 ? "crown needs" : "crowns need"} review. Select one to see its candidates.`);
+  const nf = S.result.crowns.filter(x => x.status === "UNMATCHED").length;
+  if (nf) toast(`${nf} ${nf === 1 ? "crown has" : "crowns have"} no matching STL file. They're outlined in red.`);
+  else if (c.review) toast(`${c.review} ${c.review === 1 ? "crown needs" : "crowns need"} review. Select one to see its candidates.`);
 }
 
 /* ---------- status + counts */
@@ -567,14 +714,15 @@ function statusOf(c) {
   if (S.result.mode === "shade") return c.status === "SHADE GROUP" ? "review" : "none";
   if (c.status === "UNMATCHED" || c.status === "NO MATCH") return "none";
   const th = thresholds(S.settings.sensitivity);
-  return c.iou >= th.iou && c.margin >= th.margin ? "ok" : "review";
+  const lim = c.long ? {diff: th.diff * 2, margin: Math.max(th.margin, 0.08)} : th;  // bridges: see accept_limits()
+  return c.diff !== null && c.diff !== undefined && c.diff <= lim.diff && c.margin >= lim.margin ? "ok" : "review";
 }
 function counts() {
   const c = {matched: 0, review: 0, none: 0};
   for (const x of S.result.crowns) { const s = statusOf(x); c[s === "ok" || s === "confirmed" ? "matched" : s]++; }
   return c;
 }
-const STATUS_TEXT = {ok: "Matched automatically", confirmed: "Confirmed by you", review: "Needs review", none: "No match"};
+const STATUS_TEXT = {ok: "Matched automatically", confirmed: "Confirmed by you", review: "Needs review", none: "No matching STL file"};
 
 /* ---------- viewer */
 const viewer = $("#viewer"), canvas = $("#canvas");
@@ -582,7 +730,7 @@ function applyView(anim) {
   canvas.classList.toggle("anim", !!anim);
   canvas.style.transform = `translate(${S.view.x}px, ${S.view.y}px) scale(${S.view.k})`;
   const fs = 16 / S.view.k;
-  for (const t of $$(".tag", $("#overlay"))) t.setAttribute("font-size", fs.toFixed(2));
+  for (const t of $$(".tag", $("#overlay"))) t.setAttribute("font-size", (t.classList.contains("grp") ? fs * 1.6 : fs).toFixed(2));
 }
 function fit(anim = true) {
   if (!S.result) return;
@@ -613,22 +761,83 @@ window.addEventListener("resize", () => S.result && fit(false));
 function renderOverlay() {
   const svg = $("#overlay"), parts = [];
   for (const c of S.result.crowns) {
-    const s = statusOf(c), sel = S.sel === c.det, found = !!S.find && c.case === S.find;
-    const vis = inFilter(c) && (!S.find || found);
+    const s = statusOf(c), sel = S.sel === c.det, found = (!!S.find && c.case === S.find) || (S.group !== null && groupOf(c) === S.group);
+    const vis = inFilter(c) && (!S.find || c.case === S.find);
     const pts = c.poly.map(p => p.join(",")).join(" ");
     parts.push(`<polygon class="halo${sel ? " sel" : ""}${found ? " found" : ""}${vis ? "" : " dim"}" points="${pts}"/>`);
     parts.push(`<polygon class="crown ${s}${sel ? " sel" : ""}${found ? " found" : ""}${vis ? "" : " dim"}" data-det="${c.det}" points="${pts}"/>`);
-    const label = c.case || (s === "review" && S.result.mode === "shade" ? c.shade : "?");
+    let label = c.case || (s === "review" && S.result.mode === "shade" ? c.shade : (sel ? "no file" : ""));
+    if (S.group !== null) label = groupOf(c) === S.group ? c.case.slice(-3) : "";
     const [x, y, w, h] = c.bbox;
-    parts.push(`<text class="tag ${s}${sel || found ? " sel" : ""}${vis ? "" : " dim"}" x="${(x + w / 2).toFixed(1)}" y="${(y + h + 4).toFixed(1)}" text-anchor="middle" dominant-baseline="hanging">${esc(label)}</text>`);
+    parts.push(`<text class="tag ${s}${sel || found ? " sel" : ""}${vis ? "" : " dim"}${S.group !== null && label ? " grp" : ""}" x="${(x + w / 2).toFixed(1)}" y="${(y + h + 4).toFixed(1)}" text-anchor="middle" dominant-baseline="hanging">${esc(label)}</text>`);
   }
   svg.innerHTML = parts.join("");
   applyView(false);
 }
 $("#overlay").addEventListener("click", e => { const d = e.target.dataset.det; if (d) select(+d, false); });
 
+/* ---------- notifier: crowns without a file, files without a crown */
+function renderNotice() {
+  const el = $("#notice"), r = S.result;
+  const none = r.crowns.filter(x => statusOf(x) === "none" && x.decision !== "none");
+  const unused = r.files_without_crown || [];
+  if (!none.length && !unused.length) {
+    el.hidden = false; el.className = "notice good";
+    el.innerHTML = `<b>Every crown matched a file and every file found a crown.</b>`;
+    return;
+  }
+  el.hidden = false; el.className = "notice";
+  let html = "";
+  if (none.length) html += `<b>${none.length} ${none.length === 1 ? "crown has" : "crowns have"} no matching STL file</b>
+    <p>No file from these days fits ${none.length === 1 ? "it" : "them"}. They're outlined in red.</p>`;
+  if (unused.length) html += `<b style="margin-top:8px">${unused.length} ${unused.length === 1 ? "file wasn't" : "files weren't"} found on the board</b>
+    <details class="unused"${S.showUnused ? " open" : ""}><summary>Show the files</summary><ul>${unused.map(f => `<li>${esc(f)}</li>`).join("")}</ul></details>`;
+  if (none.length) html += `<button class="btn sm" type="button" id="showNone">${S.filter === "none" ? "Show all crowns" : "Show them"}</button>`;
+  el.innerHTML = html;
+  const b = $("#showNone"); if (b) b.onclick = () => { S.filter = S.filter === "none" ? "all" : "none"; refreshUI(); };
+  const dl = el.querySelector("details.unused"); if (dl) dl.addEventListener("toggle", () => { S.showUnused = dl.open; });
+}
+
+/* ---------- case groups: the last three digits' first digit, 0xx ... 9xx */
+function renderGroups() {
+  const counts = Array(10).fill(0), review = Array(10).fill(0);
+  for (const c of S.result.crowns) {
+    const g = groupOf(c); if (g === null) continue;
+    counts[+g]++; if (statusOf(c) === "review") review[+g]++;
+  }
+  $("#groupGrid").innerHTML = counts.map((n, g) =>
+    `<button class="gbtn${S.group === String(g) ? " on" : ""}" type="button" data-group="${g}" ${n ? "" : "disabled"} aria-pressed="${S.group === String(g)}">
+       <b>${g}xx</b><span>${n} ${n === 1 ? "crown" : "crowns"}</span></button>`).join("");
+  $("#groupClear").hidden = S.group === null;
+  if (S.group !== null) {
+    const g = +S.group, m = counts[g] - review[g];
+    $("#groupMsg").textContent = `${g}xx: ${counts[g]} ${counts[g] === 1 ? "crown" : "crowns"} highlighted` +
+      (review[g] ? `, ${review[g]} still to review` : "") + ".";
+  } else $("#groupMsg").textContent = "";
+}
+function setGroup(g) {
+  S.group = S.group === g ? null : g;
+  if (S.group !== null && S.find) { S.find = null; $("#findCase").value = ""; $("#findMsg").textContent = ""; $("#findClear").hidden = true; }
+  S.sel = null; refreshUI();
+  if (S.group !== null) {
+    const hits = S.result.crowns.filter(c => groupOf(c) === S.group);
+    if (hits.length) {
+      const xs = hits.flatMap(c => [c.bbox[0], c.bbox[0] + c.bbox[2]]), ys = hits.flatMap(c => [c.bbox[1], c.bbox[1] + c.bbox[3]]);
+      focusBox(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
+    }
+  } else fit();
+}
+$("#groupGrid").addEventListener("click", e => { const b = e.target.closest(".gbtn"); if (b && !b.disabled) setGroup(b.dataset.group); });
+$("#groupClear").addEventListener("click", () => setGroup(S.group));
+
 /* ---------- list + detail */
+function listed() {  // crowns to review first, then matched, then those without a file
+  const rank = {review: 0, ok: 1, confirmed: 1, none: 2};
+  return S.result.crowns.filter(inFilter).sort((a, b) => rank[statusOf(a)] - rank[statusOf(b)] || a.det - b.det);
+}
+const groupOf = c => (c.case && c.case.length >= 3) ? c.case[c.case.length - 3] : null;  // 1927349 -> "3"
 function inFilter(c) {
+  if (S.group !== null && groupOf(c) !== S.group) return false;
   if (S.filter === "all") return true;
   const s = statusOf(c);
   return S.filter === "matched" ? (s === "ok" || s === "confirmed") : s === S.filter;
@@ -638,13 +847,13 @@ function renderList() {
   const c = counts();
   $("#nOk").textContent = c.matched; $("#nRev").textContent = c.review; $("#nNone").textContent = c.none;
   for (const b of $$(".count")) b.classList.toggle("on", S.filter === b.dataset.filter);
-  const rows = S.result.crowns.filter(inFilter);
+  const rows = listed();
   if (!rows.length) { $("#list").innerHTML = `<div class="listempty">Nothing in this group.</div>`; return; }
-  $("#list").innerHTML = `<div class="listhead"><span></span><span>#</span><span>Case</span><span style="text-align:right">Shade</span><span style="text-align:right">Fit</span></div>` +
+  $("#list").innerHTML = `<div class="listhead"><span></span><span>#</span><span>Case</span><span style="text-align:right">Shade</span><span style="text-align:right" title="How much the crown's outline differs from its file">Diff</span></div>` +
     rows.map(x => { const s = statusOf(x);
       return `<button class="row${S.sel === x.det ? " sel" : ""}" type="button" data-det="${x.det}"><span class="sw ${s}"></span><span class="num">${x.det}</span>` +
-        `<span class="case${x.case ? "" : " q"}">${esc(x.case || (S.result.mode === "shade" && s === "review" ? "Pick a case" : "No match"))}</span>` +
-        `<span class="shade">${esc(x.shade)}</span><span class="fit">${x.iou ? Math.round(x.iou * 100) + "%" : ""}</span></button>`; }).join("");
+        `<span class="case${x.case ? "" : " q"}">${esc(x.case || (S.result.mode === "shade" && s === "review" ? "Pick a case" : "No file"))}</span>` +
+        `<span class="shade">${esc(x.shade)}</span><span class="fit">${x.case ? len(x.diff, true).replace(/ (mm|in)$/, "") : ""}</span></button>`; }).join("");
   const selRow = $(".row.sel", $("#list")); if (selRow) selRow.scrollIntoView({block: "nearest"});
 }
 $("#list").addEventListener("click", e => { const b = e.target.closest(".row"); if (b) select(+b.dataset.det, true); });
@@ -661,19 +870,20 @@ function renderDetail() {
   const s = statusOf(c);
   const kv = c.case ? `<dl class="kv"><dt>Case</dt><dd class="big">${esc(c.case)}</dd><dt>Shade</dt><dd>${esc(c.shade)}</dd>
       <dt>File</dt><dd>${esc(c.file)}</dd>${c.nest_id ? `<dt>Puck</dt><dd>${esc(c.nest_id)}</dd><dt>Part</dt><dd>${esc(c.part_id)}</dd>` : ""}
-      <dt>Outline fit</dt><dd>${Math.round(c.iou * 100)}%</dd>${c.decision ? "" : `<dt>Lead</dt><dd>${c.margin > 0.005 ? Math.round(c.margin * 100) + " points over the next case" : "No clear lead over another case"}</dd>`}
+      <dt>Outline</dt><dd>${c.diff !== null && c.diff !== undefined ? `differs by ${len(c.diff, true)}` : "confirmed by you"}</dd>${c.decision ? "" : `<dt>Lead</dt><dd>${c.margin > 0.005 ? `${len(c.margin, true)} closer than the next case` : "No clear lead over another case"}</dd>`}
       ${sameCase(c)}
       ${c.looks_like ? `<dt>Colour</dt><dd>Reads as ${esc(c.looks_like)}${c.looks_like === c.shade ? ", matches the puck" : ""}</dd>` : ""}</dl>`
     : (S.result.mode === "shade" && s === "review" ? `<dl class="kv"><dt>Shade</dt><dd class="big">${esc(c.shade)}</dd><dt>Colour gap</dt><dd>${c.margin} ΔE</dd></dl>` : "");
   const alts = [...(c.alts || [])].sort((a, b) => (b.cand === c.cand) - (a.cand === c.cand));
   const cands = alts.map(a => `<li class="cand${a.cand === c.cand ? " cur" : ""}"><span class="case">${esc(a.case)}<small>${esc(a.nest_id || a.file)}</small></span>
-      <span class="shade">${esc(a.shade)}</span><span class="fit">${a.iou ? Math.round(a.iou * 100) + "%" : ""}</span>
+      <span class="shade">${esc(a.shade)}</span><span class="fit">${len(a.diff, true)}</span>
       <button class="btn sm" type="button" data-use="${a.cand}" ${a.cand === c.cand && c.decision === "confirmed" ? "disabled" : ""}>${a.cand === c.cand ? "Confirm" : "Use"}</button></li>`).join("");
   const suggest = suggestion(c);
-  el.innerHTML = `<h3>Crown ${c.det}<small>${c.area_mm2} mm²</small></h3><p class="st ${s}">${STATUS_TEXT[s]}</p>${kv}
-    ${cands ? `<h4>${S.result.mode === "shade" ? `Cases in shade ${esc(c.shade)}` : "Closest cases"}</h4><ol class="cands">${cands}</ol>` : `<p class="hint">No STL outline came close to this crown.</p>`}
+  const note = c.note && s !== "ok" && c.note !== "No matching STL file" ? `<p class="hint notecallout">${esc(c.note)}</p>` : "";
+  el.innerHTML = `<h3>Crown ${c.det}<small>${area(c.area_mm2)}</small></h3><p class="st ${s}">${STATUS_TEXT[s]}</p>${note}${kv}
+    ${cands ? `<h4>${S.result.mode === "shade" ? `Cases in shade ${esc(c.shade)}` : "Closest files"}</h4><ol class="cands">${cands}</ol>` : `<p class="hint">No STL file from these days has an outline close to this crown.</p>`}
     <div class="actions">${suggest !== null && c.decision !== "confirmed" ? `<button class="btn solid" type="button" data-use="${suggest}">Accept suggestion</button>` : ""}
-      ${c.decision !== "none" ? `<button class="btn" type="button" data-none="1">No match</button>` : ""}</div>
+      ${c.decision !== "none" && s !== "none" ? `<button class="btn" type="button" data-none="1">No match</button>` : ""}</div>
     <p class="keys"><kbd>Enter</kbd> accepts the suggestion, <kbd>N</kbd> marks no match, <kbd>↑</kbd> <kbd>↓</kbd> move between crowns.</p>`;
 }
 function sameCase(c) {
@@ -702,14 +912,14 @@ document.addEventListener("keydown", e => {
     const f = $("#findCase"); f.value = ""; f.focus(); return;
   }
   if (!S.result || e.target.matches("input, textarea") || $("dialog[open]")) return;
-  const list = S.result.crowns.filter(inFilter), i = list.findIndex(c => c.det === S.sel);
+  const list = listed(), i = list.findIndex(c => c.det === S.sel);
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault(); const n = list[Math.min(Math.max(i + (e.key === "ArrowDown" ? 1 : -1), 0), list.length - 1)]; if (n) select(n.det, true);
   } else if (e.key === "Enter" && S.sel !== null) {
     const c = crown(S.sel), sg = suggestion(c); if (sg !== null && c.decision !== "confirmed") { e.preventDefault(); decide(S.sel, sg); }
   } else if ((e.key === "n" || e.key === "N") && S.sel !== null) decide(S.sel, null);
   else if (e.key === "f" || e.key === "F") fit();
-  else if (e.key === "Escape") { if (S.find) clearFind(); else { S.sel = null; refreshUI(); } }
+  else if (e.key === "Escape") { if (S.find) clearFind(); else if (S.group !== null) setGroup(S.group); else { S.sel = null; refreshUI(); } }
 });
 
 /* ---------- find a case (type it, or scan the case barcode with a USB scanner) */
@@ -723,7 +933,7 @@ function findCase(text) {
   if (!S.result) { msg.textContent = "Run a match first, then look up a case."; return; }
   const m = String(text).match(/\d{7}/);
   if (!m) { msg.textContent = "Case numbers have 7 digits."; return; }
-  S.find = m[0]; $("#findClear").hidden = false;
+  S.find = m[0]; S.group = null; $("#findClear").hidden = false;
   const hits = S.result.crowns.filter(c => c.case === S.find);
   if (!hits.length) { msg.textContent = `Case ${S.find} isn't matched to any crown on this board.`; S.sel = null; refreshUI(); return; }
   const pending = hits.filter(c => statusOf(c) === "review").length;
@@ -748,7 +958,7 @@ $("#findClear").addEventListener("click", clearFind);
 
 /* ---------- save + open */
 $("#exportBtn").addEventListener("click", async () => {
-  try { const th = thresholds(S.settings.sensitivity); const r = await api("/api/export", {ok_iou: th.iou, ok_margin: th.margin});
+  try { const th = thresholds(S.settings.sensitivity); const r = await api("/api/export", {ok_diff: th.diff, ok_margin: th.margin});
     toast(`Saved ${r.files.join(", ")}.`, "Open folder", () => api("/api/open", {path: r.run_dir})); }
   catch (e) { toast(e.message); }
 });
@@ -760,6 +970,7 @@ $("#markersBtn").addEventListener("click", async () => {
           "Open folder", () => api("/api/open", {path: r.path.replace(/[\\/][^\\/]*$/, "")})); }
   catch (e) { toast(e.message); }
 });
+$("#helpBtn").addEventListener("click", () => $("#helpDlg").showModal());
 $("#actHead").addEventListener("click", () => $("#activity").classList.toggle("open"));
 
 /* ---------- drop a photo on the viewer */

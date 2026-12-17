@@ -173,10 +173,10 @@ def read_report(path, tess=None):
 
 
 # ---------------------------------------------------------------- folder scan
-def scan_reports(folder, day, cache_file=None, progress=None, log=print, days_back=1):
-    """Read the report PDFs under `folder` (subfolders included) for `day` and the day before:
-    files dated in that window (one day of slack for late copies), pucks whose milling time
-    falls in it. Returns a list of pucks, each tagged with its source file."""
+def scan_reports(folder, day, cache_file=None, progress=None, log=print):
+    """Read the report PDFs under `folder` (subfolders included) for the same workday window
+    as the STL files: files dated in it (one day of slack for late copies), pucks whose milling
+    time falls in it. Returns a list of pucks, each tagged with its source file."""
     folder = Path(folder)
     if not folder.is_dir():
         raise RuntimeError(f"Reports folder not found: {folder}")
@@ -186,8 +186,7 @@ def scan_reports(folder, day, cache_file=None, progress=None, log=print, days_ba
             cache = json.loads(Path(cache_file).read_text())
         except (OSError, ValueError):
             cache = {}
-    start = datetime.combine(day - timedelta(days=days_back), datetime.min.time())
-    end = datetime.combine(day + timedelta(days=1), datetime.min.time())
+    start, end = cm.day_window(day)
     lo, hi = (start - timedelta(days=1)).timestamp(), (end + timedelta(days=1)).timestamp()
     pdfs = []
     for p in folder.rglob("*"):

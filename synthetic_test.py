@@ -112,6 +112,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", default="synthetic_run")
     ap.add_argument("--shade", action="store_true", help="also use shade matching (experimental in the app)")
+    ap.add_argument("--auto-board", action="store_true", help="measure the board from the markers (as the app does)")
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
     out = Path(a.out)
@@ -184,9 +185,9 @@ def main():
     lib = cm.build_library(stl_dir)
     t1 = time.time()
     img = cv2.imread(str(out / "photo.jpg"))
-    rect, keepout = cm.rectify(img, W, H, MK, MG)
-    dets = cm.detect(rect, cm.PPM, keepout)
-    rows, S, learned = cm.run_matching(dets, lib, use_color=a.shade)
+    res = cm.analyse(img, lib, board_mm=None if a.auto_board else (W, H), marker=MK, margin=MG,
+                     background="auto", use_color=a.shade, log=lambda m: None)
+    rect, dets, rows, learned = res["rect"], res["dets"], res["rows"], res["learned"]
     t2 = time.time()
     cm.annotate(rect, dets, rows, out / "annotated.jpg")
     cm.write_csv(rows, out / "matches.csv")

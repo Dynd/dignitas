@@ -53,7 +53,8 @@ def parse_filename(name: str):
     first = stem.split(" ", 1)[0]
     shade = first.upper() if " " in stem and m.start() >= len(first) else ""
     between = stem[len(first):m.start()].split() if shade else []
-    unit = int(between[0]) if len(between) == 1 and between[0].isdigit() and len(between[0]) <= 2 else 1
+    nums = [t for t in between if t.isdigit() and len(t) <= 2]
+    unit = int(nums[-1]) if nums else 1
     return shade, m.group(1), unit
 
 
@@ -95,47 +96,49 @@ def rot_a_to_b(a, b):
 
 
 def stable_poses(tris, min_prob=0.02, max_poses=8):
-    """Rotations (3x3) that put the part on a stable resting facet, with a rough
-    probability (solid angle of the facet seen from the centre of mass)."""
-    pts = np.unique(tris.reshape(-1, 3).round(4), axis=0)
+    """Rotations (3x3) that put the part on a stable resting facet of its convex hull, with a
+    rough probability (solid angle of the facet seen from the centre of mass). Vectorised."""
+    pts = np.unique(tris.reshape(-1, 3).round(3), axis=0)
     hull = ConvexHull(pts)
     com = mass_center(tris)
-    eq, simp = hull.equations, hull.simplices
-    tri_pts = pts[simp]
-    areas = 0.5 * np.linalg.norm(np.cross(tri_pts[:, 1] - tri_pts[:, 0], tri_pts[:, 2] - tri_pts[:, 0]), axis=1)
-    group = np.full(len(eq), -1)
+    eq = hull.equations
+    t = pts[hull.simplices]                       # (F, 3, 3) hull triangles
+    n, d = eq[:, :3], eq[:, 3]
+    p = com[None, :] - (n @ com + d)[:, None] * n  # centre of mass dropped onto each facet plane
+    v0, v1, v2 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0], p - t[:, 0]
+    d00, d01, d11 = (v0 * v0).sum(1), (v0 * v1).sum(1), (v1 * v1).sum(1)
+    d20, d21 = (v2 * v0).sum(1), (v2 * v1).sum(1)
+    den = d00 * d11 - d01 * d01
+    ok = den > 1e-12
+    bv = np.where(ok, (d11 * d20 - d01 * d21) / np.where(ok, den, 1), -1)
+    bw = np.where(ok, (d00 * d21 - d01 * d20) / np.where(ok, den, 1), -1)
+    inside = ok & (bv >= -1e-6) & (bw >= -1e-6) & (bv + bw <= 1 + 1e-6)
+    omega = _solid_angle(t[:, 0] - com, t[:, 1] - com, t[:, 2] - com)
+    # a resting facet may be split into several coplanar triangles: pool them by plane
+    key = np.round(np.c_[n * 400, d * 20]).astype(np.int64)
+    _, grp = np.unique(key, axis=0, return_inverse=True)
+    grp = grp.ravel()
+    stable_groups = np.unique(grp[inside])
     poses = []
-    for i in np.argsort(-areas):  # merge coplanar hull triangles into facets
-        if group[i] >= 0:
-            continue
-        same = (group < 0) & (eq[:, :3] @ eq[i, :3] > 0.9995) & (np.abs(eq[:, 3] - eq[i, 3]) < 0.02)
-        group[same] = i
-        idx = np.where(same)[0]
-        n = eq[i, :3]
-        p = com - (n @ com + eq[i, 3]) * n  # centre of mass projected onto facet plane
-        # stable if the projection falls inside the facet (support polygon)
-        inside = False
-        for t in tri_pts[idx]:
-            v0, v1, v2 = t[1] - t[0], t[2] - t[0], p - t[0]
-            d00, d01, d11, d20, d21 = v0 @ v0, v0 @ v1, v1 @ v1, v2 @ v0, v2 @ v1
-            den = d00 * d11 - d01 * d01
-            if den <= 0:
-                continue
-            v = (d11 * d20 - d01 * d21) / den
-            w = (d00 * d21 - d01 * d20) / den
-            if v >= -1e-6 and w >= -1e-6 and v + w <= 1 + 1e-6:
-                inside = True
-                break
-        if not inside:
-            continue
-        t = tri_pts[idx] - com
-        prob = _solid_angle(t[:, 0], t[:, 1], t[:, 2]).sum() / (4 * np.pi)
-        poses.append((prob, rot_a_to_b(n, np.array([0.0, 0.0, -1.0]))))
+    for g in stable_groups:
+        members = grp == g
+        prob = float(omega[members].sum() / (4 * np.pi))
+        nn = n[members][np.argmax(omega[members])]
+        poses.append((prob, nn))
     poses.sort(key=lambda x: -x[0])
-    total = sum(p for p, _ in poses) or 1.0
-    poses = [(p / total, R) for p, R in poses]
-    keep = [x for x in poses if x[0] >= min_prob][:max_poses]
-    return keep or poses[:1]
+    merged = []  # facets a couple of degrees apart give the same outline
+    for prob, nn in poses:
+        for k, (q, mm) in enumerate(merged):
+            if nn @ mm > 0.9994:
+                merged[k] = (q + prob, mm)
+                break
+        else:
+            merged.append((prob, nn))
+    total = sum(q for q, _ in merged) or 1.0
+    out = [(q / total, rot_a_to_b(nn, np.array([0.0, 0.0, -1.0]))) for q, nn in merged]
+    out.sort(key=lambda x: -x[0])
+    keep = [x for x in out if x[0] >= min_prob][:max_poses]
+    return keep or out[:1]
 
 
 def render_silhouette(tris_rot, ppm=PPM, pad=3):
@@ -154,62 +157,95 @@ def render_silhouette(tris_rot, ppm=PPM, pad=3):
 
 
 # ---------------------------------------------------------------- shape descriptor
+NA = 360          # outline signature: outer radius in 360 directions
+MPPM = PPM / 2    # resolution of the overlap check (0.2 mm pixels)
+
+
 @dataclass
 class Shape:
-    canon: np.ndarray  # binary mask at PPM/2, centroid at centre, principal axis horizontal
+    mask: np.ndarray   # binary outline at MPPM, tight crop
+    cx: float          # centroid in mask pixels
+    cy: float
     area: float        # mm^2
-    length: float      # mm, along principal axis
+    length: float      # mm, along the principal axis
     width: float       # mm
-    elong: float       # length / width
+    sig: np.ndarray    # (NA,) outer radius in mm from the centroid, by direction
+
+
+def _signature(contour, cx, cy, ppm):
+    c = contour.reshape(-1, 2).astype(np.float64)
+    dx, dy = c[:, 0] - cx, c[:, 1] - cy
+    ang = (np.degrees(np.arctan2(dy, dx)) % 360).astype(int) % NA
+    sig = np.zeros(NA)
+    np.maximum.at(sig, ang, np.hypot(dx, dy) / ppm)
+    empty = sig == 0
+    if empty.any() and (~empty).any():
+        idx = np.arange(NA)
+        sig[empty] = np.interp(idx[empty], idx[~empty], sig[~empty], period=NA)
+    return sig
 
 
 def make_shape(mask, ppm=PPM) -> Shape:
     m = (mask > 0).astype(np.uint8)
+    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    cont = max(cnts, key=cv2.contourArea)
     mom = cv2.moments(m, binaryImage=True)
     cx, cy = mom["m10"] / mom["m00"], mom["m01"] / mom["m00"]
     mu20, mu02, mu11 = mom["mu20"], mom["mu02"], mom["mu11"]
-    ang = 0.5 * np.degrees(np.arctan2(2 * mu11, mu20 - mu02))
-    side = int(np.ceil(np.hypot(*m.shape))) + 4
-    M = cv2.getRotationMatrix2D((cx, cy), ang, 1.0)
-    M[:, 2] += (side / 2 - cx, side / 2 - cy)
-    canon = cv2.warpAffine(m, M, (side, side), flags=cv2.INTER_NEAREST)
-    ys, xs = np.nonzero(canon)
-    length = (xs.max() - xs.min() + 1) / ppm
-    width = (ys.max() - ys.min() + 1) / ppm
-    small = cv2.resize(canon * 255, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) > 127
-    return Shape(small.astype(np.uint8), mom["m00"] / ppm**2, length, width, length / max(width, 1e-6))
+    ang = 0.5 * np.arctan2(2 * mu11, mu20 - mu02)
+    pts = cont.reshape(-1, 2) - [cx, cy]
+    u = pts @ np.array([np.cos(ang), np.sin(ang)])
+    v = pts @ np.array([-np.sin(ang), np.cos(ang)])
+    small = cv2.resize(m * 255, None, fx=MPPM / ppm, fy=MPPM / ppm, interpolation=cv2.INTER_AREA) > 127
+    return Shape(small.astype(np.uint8), cx * MPPM / ppm, cy * MPPM / ppm, mom["m00"] / ppm**2,
+                 float(u.max() - u.min() + 1) / ppm, float(v.max() - v.min() + 1) / ppm,
+                 _signature(cont, cx, cy, ppm))
 
 
-def _pad_to(m, side):
-    h, w = m.shape
-    out = np.zeros((side, side), np.uint8)
-    y0, x0 = (side - h) // 2, (side - w) // 2
-    out[y0:y0 + h, x0:x0 + w] = m
-    return out
+def sig_rms(a, B):
+    """Outline signature a (NA,) against many signatures B (K, NA): RMS radial difference (mm)
+    at the best rotation, and that rotation (degrees). Rotation only - never mirrored, so a
+    #19 and a #30 stay distinct."""
+    fa = np.fft.rfft(a)
+    corr = np.fft.irfft(np.fft.rfft(B, axis=1) * np.conj(fa)[None, :], n=NA, axis=1)
+    ss = (a ** 2).sum() + (B ** 2).sum(1)[:, None] - 2 * corr
+    k = np.argmin(ss, axis=1)
+    return np.sqrt(np.maximum(ss[np.arange(len(B)), k], 0) / NA), k
 
 
-def best_iou(a: Shape, b: Shape):
-    """Max IoU over in-plane rotations (and small shifts). Mirroring is NOT allowed."""
-    side = max(a.canon.shape[0], b.canon.shape[0])
-    A, B = _pad_to(a.canon, side), _pad_to(b.canon, side)
-    if min(a.elong, b.elong) < 1.15:  # near-round: principal axis is unreliable
-        angles = np.arange(0, 360, 5.0)
-    else:
-        base = np.arange(-15, 16, 3.0)
-        angles = np.concatenate([base, base + 180])
-    c = (side / 2, side / 2)
+def align(a: Shape, b: Shape, angle):
+    """Lay outline b (rotated by `angle` from sig_rms, refined a few degrees and a pixel either
+    way) onto outline a. Rotation only, never mirrored. Returns (overlap IoU, mean boundary
+    distance in mm at that alignment)."""
+    side = int(max(np.hypot(*a.mask.shape), np.hypot(*b.mask.shape))) + 6
+    c = side / 2
+    Ma = np.float32([[1, 0, c - a.cx], [0, 1, c - a.cy]])
+    A = cv2.warpAffine(a.mask, Ma, (side, side), flags=cv2.INTER_NEAREST)
     Ab = A > 0
-    asum = Ab.sum()
-    best = 0.0
-    for ang in angles:
-        R = cv2.warpAffine(B, cv2.getRotationMatrix2D(c, ang, 1.0), (side, side), flags=cv2.INTER_NEAREST) > 0
+    asum = np.count_nonzero(Ab)
+    best = (0.0, None)
+    for d_ang in (0.0, -2.0, 2.0, -4.0, 4.0):
+        M = cv2.getRotationMatrix2D((b.cx, b.cy), float(angle) + d_ang, 1.0)
+        M[:, 2] += (c - b.cx, c - b.cy)
+        B = cv2.warpAffine(b.mask, M, (side, side), flags=cv2.INTER_NEAREST)
+        Bb = B > 0
+        bsum = np.count_nonzero(Bb)
         for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
-            Rs = np.roll(R, (dy, dx), axis=(0, 1)) if (dx or dy) else R  # tiny arrays: roll is fine
-            inter = np.count_nonzero(Ab & Rs)
-            iou = inter / (asum + np.count_nonzero(Rs) - inter)
-            if iou > best:
-                best = iou
-    return best
+            Bs = np.roll(Bb, (dy, dx), axis=(0, 1)) if (dx or dy) else Bb
+            inter = np.count_nonzero(Ab & Bs)
+            iou = inter / (asum + bsum - inter)
+            if iou > best[0]:
+                best = (iou, Bs)
+    iou, Bs = best
+    if Bs is None:
+        return 0.0, 99.0
+    ea = Ab ^ cv2.erode(A, np.ones((3, 3), np.uint8)).astype(bool)
+    eb = Bs ^ cv2.erode(Bs.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    if not ea.any() or not eb.any():
+        return iou, 99.0
+    da = cv2.distanceTransform((~ea).astype(np.uint8), cv2.DIST_L2, 3)
+    db = cv2.distanceTransform((~eb).astype(np.uint8), cv2.DIST_L2, 3)
+    return iou, float(0.5 * (da[eb].mean() + db[ea].mean()) / MPPM)
 
 
 # ---------------------------------------------------------------- candidate library
@@ -222,13 +258,25 @@ class Candidate:
     nest_id: str = ""
     part_id: str = ""
     poses: list = field(default_factory=list)  # list of (prob, Shape)
+    masks: list = field(default_factory=list)  # raw outlines at PPM, one per pose
+
+
+def _cache_key(path):
+    st = Path(path).stat()
+    return hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v3".encode()).hexdigest()[:16]
+
+
+def _cached(path, cache_dir):
+    try:
+        return (Path(cache_dir) / f"{_cache_key(path)}.npz").exists()
+    except OSError:
+        return False
 
 
 def _silhouettes(path, cache_dir):
     """Outlines of every resting pose, cached by file name, size and date. A moved file keeps all
     three, so moving it between folders doesn't cost a re-read."""
-    st = Path(path).stat()
-    key = hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v2".encode()).hexdigest()[:16]
+    key = _cache_key(path)
     cpath = cache_dir / f"{key}.npz"
     if cpath.exists():
         z = np.load(cpath, allow_pickle=True)
@@ -243,15 +291,37 @@ def _silhouettes(path, cache_dir):
     return masks, probs
 
 
-def list_stl_files(folder, day, days_back=1):
-    """STL files saved on `day` or the `days_back` days before it (by file date), found without
-    opening any file. Subfolders are searched, but a subfolder that hasn't changed since before
-    the window can't have received those files, so it isn't entered - this keeps a folder with
-    thousands of older STLs fast."""
+def previous_workday(day):
     import datetime as _dt
-    start = _dt.datetime.combine(day - _dt.timedelta(days=days_back), _dt.time.min).timestamp()
-    end = _dt.datetime.combine(day + _dt.timedelta(days=1), _dt.time.min).timestamp()
-    found, stack = [], [str(folder)]
+    d = day - _dt.timedelta(days=1)
+    while d.weekday() >= 5:  # Saturday, Sunday
+        d -= _dt.timedelta(days=1)
+    return d
+
+
+def latest_workday(day):
+    import datetime as _dt
+    while day.weekday() >= 5:
+        day -= _dt.timedelta(days=1)
+    return day
+
+
+def day_window(day):
+    """The chosen workday and the workday before it. Monday reaches back to Friday, and any
+    file saved over the weekend in between is included too. Returns (start, end) datetimes."""
+    import datetime as _dt
+    return (_dt.datetime.combine(previous_workday(day), _dt.time.min),
+            _dt.datetime.combine(day + _dt.timedelta(days=1), _dt.time.min))
+
+
+def list_stl_files(folder, day, progress=None):
+    """STL files saved within day_window(day) (by file date), found without opening any file.
+    Subfolders are searched, but a subfolder that hasn't changed since before the window can't
+    have received those files, so it isn't entered - this keeps a folder with thousands of
+    older STLs fast."""
+    a, b = day_window(day)
+    start, end = a.timestamp(), b.timestamp()
+    found, stack, seen = [], [str(folder)], 0
     while stack:
         d = stack.pop()
         try:
@@ -260,6 +330,9 @@ def list_stl_files(folder, day, days_back=1):
             continue
         with it:
             for e in it:
+                seen += 1
+                if progress and seen % 2000 == 0:
+                    progress(seen, len(found))
                 try:
                     if e.is_dir(follow_symlinks=False):
                         if e.stat(follow_symlinks=False).st_mtime >= start and not e.name.startswith((".", "$")):
@@ -269,10 +342,35 @@ def list_stl_files(folder, day, days_back=1):
                             found.append(Path(e.path))
                 except OSError:
                     continue
+    if progress:
+        progress(seen, len(found))
     return sorted(found)
 
 
-def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files=None):
+def _silhouette_job(args):
+    path, cache_dir = args
+    try:
+        return _silhouettes(path, Path(cache_dir)), None
+    except Exception as e:  # a broken or unreadable STL must not stop the batch
+        return None, f"{Path(path).name}: {e}"
+
+
+def open_masks(lib, open_mm=0.0, ppm=PPM):
+    """Shape descriptors for every candidate pose, opened like the photo outlines were."""
+    r = int(round(open_mm * ppm))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)) if r > 0 else None
+    for c in lib:
+        shapes = []
+        for (pr, _), m in zip(c.poses, c.masks):
+            mm = m
+            if k is not None:
+                mm = cv2.morphologyEx(cv2.copyMakeBorder(m, r, r, r, r, cv2.BORDER_CONSTANT, value=0), cv2.MORPH_OPEN, k)
+            shapes.append((pr, make_shape(mm, ppm)))
+        c.poses = shapes
+    return lib
+
+
+def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files=None, workers=None):
     """Candidates for one oven run: `files` if given (the day window), else a batch.json in
     stl_dir (one candidate per part listed in the nesting reports, shade taken from the puck,
     STL paths may be absolute), else every *.stl in stl_dir."""
@@ -305,15 +403,50 @@ def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files
                 print(f"  ! skipping {p.name}: filename does not contain shade + 7-digit case")
                 continue
             entries.append((p, p.name, *meta, "", ""))
-    lib = []
-    for k, (path, fname, shade, case, unit, nest_id, part_id) in enumerate(entries):
+    # outlines: cached ones are instant; new files are prepared on all CPU cores at once
+    jobs = [(str(e[0]), str(cache_dir)) for e in entries]
+    results = [None] * len(jobs)
+    workers = workers if workers is not None else max(1, min(8, (os.cpu_count() or 2) - 1))
+    done = 0
+    todo = []
+    for k, (path, _) in enumerate(jobs):
+        if _cached(path, cache_dir):
+            results[k] = _silhouette_job(jobs[k])
+            done += 1
+        else:
+            todo.append(k)
+    if progress:
+        progress(done, len(jobs))
+    if todo and workers > 1 and len(todo) > 2:
+        try:
+            from concurrent.futures import ProcessPoolExecutor, as_completed
+            with ProcessPoolExecutor(max_workers=min(workers, len(todo))) as ex:
+                futs = {ex.submit(_silhouette_job, jobs[k]): k for k in todo}
+                for f in as_completed(futs):
+                    results[futs[f]] = f.result()
+                    done += 1
+                    if progress:
+                        progress(done, len(jobs))
+            todo = []
+        except Exception as e:  # no process pool available: carry on one by one
+            print(f"  (parallel preparation unavailable: {e})")
+            todo = [k for k in todo if results[k] is None]
+    for k in todo:
+        results[k] = _silhouette_job(jobs[k])
+        done += 1
         if progress:
-            progress(k, len(entries))
-        masks, probs = _silhouettes(path, cache_dir)
+            progress(done, len(jobs))
+    lib = []
+    for (path, fname, shade, case, unit, nest_id, part_id), (res, err) in zip(entries, results):
+        if res is None:
+            print(f"  ! could not read {err}")
+            continue
+        masks, probs = res
         c = Candidate(fname, shade.upper(), case, unit, nest_id, part_id)
-        c.poses = [(pr, make_shape(m)) for pr, m in zip(probs, masks)]
+        c.masks = list(masks)
+        c.poses = [(pr, None) for pr in probs]
         lib.append(c)
-    return lib
+    return open_masks(lib, 0.0)
 
 
 # ---------------------------------------------------------------- photo side
@@ -328,31 +461,144 @@ def mat_marker_corners_mm(mat_w, mat_h, marker, margin):
             for i, (x, y) in origins.items()}
 
 
-def rectify(img, mat_w, mat_h, marker, margin, ppm=PPM):
+def detect_markers(img):
+    """Markers 0-3. Large phone photos are also searched at reduced size (glare and very large
+    markers can defeat the detector at full size); corners are then refined at full size."""
     det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(ARUCO_DICT), cv2.aruco.DetectorParameters())
-    corners, ids, _ = det.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
-    if ids is None:
-        raise RuntimeError("No ArUco markers found - check lighting/focus, or pass --px-per-mm")
-    ref = mat_marker_corners_mm(mat_w, mat_h, marker, margin)
-    src, dst = [], []
-    for c, i in zip(corners, ids.ravel()):
-        if int(i) in ref:
-            src.append(c.reshape(4, 2))
-            dst.append(ref[int(i)] * ppm)
-    if len(src) < 2:
-        raise RuntimeError(f"Need at least 2 of markers 0-3, found {sorted(ids.ravel().tolist())}")
-    # RANSAC only to drop a marker that is clearly wrong (1.5 mm); then all good corners are fitted
-    H, _ = cv2.findHomography(np.concatenate(src), np.concatenate(dst), cv2.RANSAC, 1.5 * ppm)
-    out = cv2.warpPerspective(img, H, (int(mat_w * ppm), int(mat_h * ppm)))
-    keepout = np.zeros(out.shape[:2], np.uint8)  # blank out marker areas
-    for r in ref.values():
-        x0, y0 = ((r[0] - QUIET_MM - 2) * ppm).astype(int)
-        x1, y1 = ((r[2] + QUIET_MM + 2) * ppm).astype(int)
-        keepout[max(y0, 0):y1, max(x0, 0):x1] = 255
-    return out, keepout
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    found = {}
+    for f in (1.0, 0.5, 0.35, 0.25):
+        if f < 1.0 and max(gray.shape) * f < 900:
+            break
+        g = gray if f == 1.0 else cv2.resize(gray, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+        corners, ids, _ = det.detectMarkers(g)
+        if ids is not None:
+            for c, i in zip(corners, ids.ravel()):
+                if 0 <= int(i) <= 3 and int(i) not in found:
+                    found[int(i)] = c.reshape(4, 2).astype(np.float64) / f
+        if len(found) == 4:
+            break
+    term = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.01)
+    for i, c in found.items():
+        side = np.linalg.norm(c[1] - c[0])
+        w = int(max(3, min(15, side / 12)))
+        pts = c.astype(np.float32).reshape(-1, 1, 2)
+        try:
+            cv2.cornerSubPix(gray, pts, (w, w), (-1, -1), term)
+            if np.abs(pts.reshape(4, 2) - c).max() < side * 0.1:
+                found[i] = pts.reshape(4, 2).astype(np.float64)
+        except cv2.error:
+            pass
+    return found
 
 
-def segment(img, ppm=PPM, keepout=None, min_area_mm2=8.0, texture_mm=0.3):
+def fit_board(obs, marker=30.0):
+    """Where each marker sits on the board, worked out from the markers' known size alone, plus
+    the homography board-mm -> image. Markers are expected roughly at the corners of a
+    rectangle and roughly square to each other; small placement errors are fitted, not assumed
+    away. Returns ({id: 4x2 corners in mm}, H, rms px)."""
+    from scipy.optimize import least_squares
+    ids = sorted(obs)
+    ref = ids[0]
+    sq = np.array([[0, 0], [marker, 0], [marker, marker], [0, marker]], np.float64)
+    H0, _ = cv2.findHomography(sq, obs[ref])
+    def back(pts, H):
+        q = np.c_[pts, np.ones(len(pts))] @ np.linalg.inv(H).T
+        return q[:, :2] / q[:, 2:]
+    init = []
+    for i in ids[1:]:
+        b = back(obs[i], H0)
+        v = b[1] - b[0]
+        init += [b[0][0], b[0][1], float(np.arctan2(v[1], v[0]))]
+    x0 = np.r_[(H0 / H0[2, 2]).ravel()[:8], init]
+    def layout(x):
+        out = {ref: sq}
+        for k, i in enumerate(ids[1:]):
+            px, py, a = x[8 + 3 * k: 11 + 3 * k]
+            R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+            out[i] = sq @ R.T + [px, py]
+        return out
+    def resid(x):
+        H = np.r_[x[:8], 1.0].reshape(3, 3)
+        res = []
+        for i, c in layout(x).items():
+            q = np.c_[c, np.ones(4)] @ H.T
+            res.append((q[:, :2] / q[:, 2:] - obs[i]).ravel())
+        # weak priors: markers square to each other (3 deg) and on a rectangle (5 mm)
+        lay = layout(x)
+        res.append(np.array(x[10::3]) / np.radians(3.0))
+        tl = {i: c[0] for i, c in lay.items()}
+        if {0, 1}.issubset(tl):
+            res.append([(tl[1][1] - tl[0][1]) / 5.0])
+        if {0, 3}.issubset(tl):
+            res.append([(tl[3][0] - tl[0][0]) / 5.0])
+        if {1, 2}.issubset(tl):
+            res.append([(tl[2][0] - tl[1][0]) / 5.0])
+        if {3, 2}.issubset(tl):
+            res.append([(tl[2][1] - tl[3][1]) / 5.0])
+        return np.concatenate([np.ravel(r) for r in res])
+    sol = least_squares(resid, x0, method="lm", x_scale="jac")
+    H = np.r_[sol.x[:8], 1.0].reshape(3, 3)
+    lay = layout(sol.x)
+    img_res = []
+    for i, c in lay.items():
+        q = np.c_[c, np.ones(4)] @ H.T
+        img_res.append(q[:, :2] / q[:, 2:] - obs[i])
+    return lay, H, float(np.sqrt(np.mean(np.concatenate(img_res) ** 2)))
+
+
+def rectify(img, mat_w=None, mat_h=None, marker=30.0, margin=12.0, ppm=PPM):
+    """Top-down metric view of the board. With mat_w/mat_h the marker positions come from the
+    entered board size; without them (the default) they are worked out from the markers' own
+    30 mm size. Returns (image, keepout mask, board mask, info)."""
+    obs = detect_markers(img)
+    if len(obs) < 2:
+        raise RuntimeError(f"Found {len(obs)} of the 4 corner markers")
+    if mat_w and mat_h:
+        lay = {i: c for i, c in mat_marker_corners_mm(mat_w, mat_h, marker, margin).items() if i in obs}
+        H, _ = cv2.findHomography(np.concatenate([lay[i] for i in sorted(lay)]),
+                                  np.concatenate([obs[i] for i in sorted(lay)]), cv2.RANSAC, 1.5 * ppm / 4)
+        rms = 0.0
+    else:
+        if len(obs) < 3:
+            raise RuntimeError("Found only 2 of the 4 corner markers; at least 3 are needed to measure the board")
+        lay, H, rms = fit_board(obs, marker)
+    allc = np.concatenate(list(lay.values()))
+    span = allc.max(0) - allc.min(0)
+    if rms > 4.0 or span.max() > 1500 or span.min() < 80:
+        raise RuntimeError("The board couldn't be measured from the markers (are all four flat and in view?). "
+                           "Enter the board size under Advanced instead")
+    x0, y0 = allc.min(0) - 6
+    x1, y1 = allc.max(0) + 6
+    T = np.array([[1 / ppm, 0, x0], [0, 1 / ppm, y0], [0, 0, 1]])
+    W, Hh = int((x1 - x0) * ppm), int((y1 - y0) * ppm)
+    out = cv2.warpPerspective(img, np.linalg.inv(H @ T), (W, Hh), flags=cv2.INTER_LINEAR)
+    keepout = np.zeros((Hh, W), np.uint8)
+    for c in lay.values():  # blank out each marker with its white border and a little slack
+        pts = (c - [x0, y0]) * ppm
+        cen = pts.mean(0)
+        grow = 1 + 2 * (QUIET_MM + 3) / marker
+        cv2.fillConvexPoly(keepout, np.round((pts - cen) * grow + cen).astype(np.int32), 255)
+    board = np.zeros((Hh, W), np.uint8)  # only look within the rectangle the markers span
+    bx0, by0 = (allc.min(0) - [x0, y0]) * ppm
+    bx1, by1 = (allc.max(0) - [x0, y0]) * ppm
+    board[int(by0):int(by1), int(bx0):int(bx1)] = 255
+    px_mm = float(np.mean([np.linalg.norm(o[1] - o[0]) for o in obs.values()]) / marker)
+    info = dict(markers=sorted(obs), rms_px=round(rms, 2), photo_px_per_mm=round(px_mm, 2),
+                board_mm=[round(float(x1 - x0), 1), round(float(y1 - y0), 1)])
+    return out, keepout, board, info
+
+
+def background_is_textured(img, ppm=PPM):
+    """Carbon fibre and similar boards show strong fine texture; a matte board doesn't."""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    small = cv2.resize(g, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+    hp = small - cv2.GaussianBlur(small, (0, 0), 2.0 * ppm / 10)
+    dark = small < np.percentile(small, 60)  # mostly background
+    return float(np.median(np.abs(hp[dark]))) > 1.2  # carbon fibre ~3.3, matte ~0.3
+
+
+def segment(img, ppm=PPM, keepout=None, min_area_mm2=8.0, texture_mm=0.3, region=None):
     """Restorations are bright and warm; background is dark. A grey-level opening
     wider than any background texture removes it (use texture_mm=1.5 for a
     carbon-fibre board; 0.3 is enough for a plain matte mat), a large-scale
@@ -370,16 +616,62 @@ def segment(img, ppm=PPM, keepout=None, min_area_mm2=8.0, texture_mm=0.3):
     warm = lambda ch: cv2.subtract(ch, np.full_like(ch, 128))
     score = cv2.addWeighted(cv2.subtract(Lo, bg), 1.0, warm(bo), 2.5, 0)
     t, coarse = cv2.threshold(score, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    raw = cv2.addWeighted(cv2.subtract(L, bg), 1.0, warm(b), 2.5, 0)
-    fine = np.where(raw >= t, 255, 0).astype(np.uint8)
-    mask = cv2.bitwise_and(fine, cv2.dilate(coarse, disk(r_tex // 2 + 2)))
-    mask = cv2.bitwise_or(mask, coarse)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, disk(2))
+    if texture_mm >= 1.0:
+        # textured board: refining on the raw image would glue bright weave stripes onto the
+        # outline, so keep the opened outline; the STL outlines are opened the same way.
+        # Under glare the weave's bright stripes can merge into patches the opening keeps, so
+        # also require the crown to be brighter than the local level of the bright stripes.
+        # (Applied as an extra opening only where it changes the outline: stripe bumps.)
+        mask = cv2.morphologyEx(coarse, cv2.MORPH_OPEN, disk(2))
+        closed = cv2.morphologyEx(L, cv2.MORPH_CLOSE, disk(max(2, int(1.2 * ppm))))
+        sm = cv2.resize(closed, None, fx=1 / f, fy=1 / f, interpolation=cv2.INTER_AREA)
+        sm = cv2.GaussianBlur(cv2.morphologyEx(sm, cv2.MORPH_OPEN, disk(max(2, int(9 * ppm / f)))), (0, 0), 2 * ppm / f)
+        stripe = cv2.resize(sm, (L.shape[1], L.shape[0]), interpolation=cv2.INTER_LINEAR)
+        lit = cv2.subtract(cv2.GaussianBlur(L, (0, 0), 0.3 * ppm), stripe)
+        brighter = np.where(cv2.addWeighted(lit, 1.0, warm(b), 1.5, 0) > 12, 255, 0).astype(np.uint8)
+        brighter = cv2.morphologyEx(brighter, cv2.MORPH_OPEN, disk(r_tex))
+        cnts_b, _ = cv2.findContours(brighter, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        filled = np.zeros_like(brighter)
+        cv2.drawContours(filled, cnts_b, -1, 255, -1)  # shaded insides of crowns stay in
+        trimmed = cv2.bitwise_and(mask, filled)
+        # only accept the trim per object when it removes a modest part (a stray bump), never
+        # when it would eat a pale crown that is barely brighter than the glare
+        n, lab_ = cv2.connectedComponents(mask)
+        if n > 1:
+            area_all = np.bincount(lab_.ravel(), minlength=n)
+            area_kept = np.bincount(lab_.ravel(), weights=(trimmed > 0).ravel(), minlength=n)
+            frac = area_kept / np.maximum(area_all, 1)
+            use_trim = (frac > 0.80)[lab_]
+            mask = np.where(use_trim, trimmed, mask).astype(np.uint8)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, disk(r_tex))
+    else:
+        raw = cv2.addWeighted(cv2.subtract(L, bg), 1.0, warm(b), 2.5, 0)
+        fine = np.where(raw >= t, 255, 0).astype(np.uint8)
+        mask = cv2.bitwise_and(fine, cv2.dilate(coarse, disk(r_tex // 2 + 2)))
+        mask = cv2.bitwise_or(mask, coarse)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, disk(2))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, disk(max(1, int(0.4 * ppm))))
     if keepout is not None:
         mask[keepout > 0] = 0
+    if region is not None:
+        mask[region == 0] = 0
     cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    return [c for c in cnts if cv2.contourArea(c) / ppm**2 >= min_area_mm2]
+    keep = []
+    edge = None
+    if region is not None:  # glare along the board's edge is not a crown
+        edge = cv2.dilate(cv2.morphologyEx(region, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)), np.ones((5, 5), np.uint8))
+    for c in cnts:
+        if cv2.contourArea(c) / ppm**2 < min_area_mm2:
+            continue
+        if edge is not None:
+            pts = c.reshape(-1, 2)
+            if edge[pts[:, 1], pts[:, 0]].any():
+                continue
+        (_, _), (rw, rh), _ = cv2.minAreaRect(c)
+        if min(rw, rh) / ppm < 3.0:  # thin slivers (board edges, reflections)
+            continue
+        keep.append(c)
+    return keep
 
 
 def measure_color(lab_img, contour, ppm=PPM):
@@ -405,8 +697,8 @@ class Detection:
     lab: np.ndarray | None
 
 
-def detect(img, ppm=PPM, keepout=None, texture_mm=0.3):
-    cnts = segment(img, ppm, keepout, texture_mm=texture_mm)
+def detect(img, ppm=PPM, keepout=None, texture_mm=0.3, region=None):
+    cnts = segment(img, ppm, keepout, texture_mm=texture_mm, region=region)
     row_h = 15 * ppm  # sort into reading order (rows, then columns)
     cnts.sort(key=lambda c: (int(cv2.boundingRect(c)[1] // row_h), cv2.boundingRect(c)[0]))
     lab_img = cv2.cvtColor(img.astype(np.float32) / 255.0, cv2.COLOR_BGR2LAB)
@@ -420,21 +712,107 @@ def detect(img, ppm=PPM, keepout=None, texture_mm=0.3):
 
 
 # ---------------------------------------------------------------- matching
-def shape_scores(dets, lib, area_tol=0.30, len_tol_mm=2.5):
-    """IoU[det, cand] = best IoU over the candidate's resting poses (0 if gated out)."""
-    S = np.zeros((len(dets), len(lib)))
+def _pose_table(lib):
+    P, owner, shapes = [], [], []
+    for j, c in enumerate(lib):
+        for _, sh in c.poses:
+            P.append(sh.sig)
+            owner.append(j)
+            shapes.append(sh)
+    return np.array(P), np.array(owner), shapes
+
+
+def _rms_matrix(D, P, owner, nfiles, scale=1.0, offset=0.0):
+    """Best (over poses and rotations) RMS radial difference for every crown x file."""
+    R = np.full((len(D), nfiles), 99.0)
+    pose = np.zeros((len(D), nfiles), int)
+    rot = np.zeros((len(D), nfiles), int)
+    for i in range(len(D)):
+        rms, k = sig_rms(D[i] * scale - offset, P)
+        for j in range(nfiles):
+            idx = np.flatnonzero(owner == j)
+            b = idx[np.argmin(rms[idx])]
+            R[i, j], pose[i, j], rot[i, j] = rms[b], b, k[b]
+    return R, pose, rot
+
+
+def calibrate_scale(dets, lib, lo=0.84, hi=1.10):
+    """The photo's millimetres come from the printed markers. If the marker sheet was printed
+    a little off size, every crown looks a few percent too big or small. The STL files are the
+    exact size of the crowns, so the scale at which the batch fits best is used - but only when
+    it fits clearly better than the markers' own scale. Returns (scale, offset_mm)."""
+    D = np.array([d.shape.sig for d in dets])
+    P, owner, _ = _pose_table(lib)
+    nf = len(lib)
+    if nf < 4 or len(D) < 4:
+        return 1.0, 0.0
+    def quality(sc, off):
+        R, _, _ = _rms_matrix(D, P, owner, nf, sc, off)
+        return float(np.sort(R.min(0))[: max(3, nf * 3 // 4)].mean())
+    base = quality(1.0, 0.0)
+    best = (base, 1.0, 0.0)
+    for sc in np.arange(lo, hi + 1e-9, 0.02):
+        for off in (-0.2, 0.0, 0.2):
+            q = quality(sc, off)
+            if q < best[0]:
+                best = (q, sc, off)
+    q0, sc0, off0 = best
+    for sc in np.arange(sc0 - 0.015, sc0 + 0.016, 0.005):
+        for off in np.arange(off0 - 0.1, off0 + 0.11, 0.05):
+            q = quality(sc, off)
+            if q < best[0]:
+                best = (q, sc, off)
+    q, sc, off = best
+    if q > 0.85 * base:  # not clearly better: trust the markers
+        return 1.0, 0.0
+    return round(float(sc), 3), round(float(off), 2)
+
+
+def rescale_detections(dets, scale, offset_mm, ppm=PPM):
+    """Apply a scale correction (and a small outline offset) to the crowns found in the photo."""
+    if scale == 1.0 and offset_mm == 0.0:
+        return dets
+    out = []
+    for d in dets:
+        mo = cv2.moments(d.contour)
+        cx, cy = mo["m10"] / mo["m00"], mo["m01"] / mo["m00"]
+        c = ((d.contour.reshape(-1, 2) - [cx, cy]) * scale).astype(np.float32)
+        x0, y0 = c.min(0) - 6
+        w, h = (c.max(0) - c.min(0) + 13).astype(int)
+        m = np.zeros((h, w), np.uint8)
+        cv2.fillPoly(m, [np.round(c - [x0, y0]).astype(np.int32)], 255)
+        r = int(round(abs(offset_mm) * ppm))
+        if r:
+            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+            m = cv2.dilate(m, k) if offset_mm > 0 else cv2.erode(m, k)
+        out.append(Detection(d.idx, d.contour, make_shape(m, ppm), d.lab))
+    return out
+
+
+def shape_scores(dets, lib, top_k=8, min_iou=0.80):
+    """Outline difference of every crown with its most likely files, in mm (lower is better),
+    scaled for size so a bridge and a single crown are judged alike. Fast: outline signatures
+    pick the best resting pose, rotation and the top_k files per crown; only those get the
+    overlap check. Pairs that don't overlap at least min_iou are impossible (inf)."""
+    D = np.array([d.shape.sig for d in dets])
+    P, owner, shapes = _pose_table(lib)
+    R, pose, rot = _rms_matrix(D, P, owner, len(lib))
+    S = np.full((len(dets), len(lib)), np.inf)
+    mm = np.full((len(dets), len(lib)), np.inf)
     for i, d in enumerate(dets):
-        for j, c in enumerate(lib):
-            best = 0.0
-            for _, s in c.poses:
-                ratio = d.shape.area / s.area
-                if not (1 - area_tol <= ratio <= 1 / (1 - area_tol)):
-                    continue
-                if abs(d.shape.length - s.length) > len_tol_mm:
-                    continue
-                best = max(best, best_iou(d.shape, s))
-            S[i, j] = best
-    return S
+        order = np.argsort(R[i])
+        cand = list(order[:top_k]) + [j for j in order[top_k:] if R[i, j] <= 1.3 * R[i, order[0]]][:6]
+        for j in cand:
+            sh = shapes[pose[i, j]]
+            if not (0.7 <= d.shape.area / sh.area <= 1.43) or abs(d.shape.length - sh.length) > 3.0:
+                continue
+            iou, dist = align(d.shape, sh, rot[i, j])
+            if iou < min_iou:
+                continue
+            diff = 0.5 * (R[i, j] + dist)               # radial + boundary difference, mm
+            mm[i, j] = diff
+            S[i, j] = diff / max(1.0, sh.length / 12.0)   # mm for a single crown, eased for long bridges
+    return S, mm
 
 
 def color_costs(dets, lib, refs, de_scale=10.0):
@@ -446,71 +824,99 @@ def color_costs(dets, lib, refs, de_scale=10.0):
     return C
 
 
-def assign(dets, lib, S, Ccol, w_color, unmatched_cost=0.45):
-    cost = (1.0 - S) + w_color * Ccol
-    cost[S <= 0] = 10.0
+def assign(dets, lib, S, Ccol, w_color, unmatched_cost=0.30):
+    """One-to-one assignment of crowns to files on outline difference (+ optional shade
+    penalty), with a 'no match' option. Margin = lead over the best alternative with a
+    DIFFERENT case number (two units of one case are interchangeable for sorting)."""
+    cost = np.where(np.isfinite(S), S + w_color * Ccol, 10.0)
     nd = len(dets)
-    full = np.hstack([cost, np.full((nd, nd), unmatched_cost)])  # dummy "no match" columns
+    # bridges are few and their outlines are harder to trace exactly, so a long piece may differ
+    # a little more from its file before it counts as having no file
+    unm = np.array([unmatched_cost * (1.35 if d.shape.length > 20 else 1.0) for d in dets])
+    full = np.hstack([cost, np.repeat(unm[:, None], nd, axis=1)])
     rows, cols = linear_sum_assignment(full)
     out = {}
     for r, c in zip(rows, cols):
         if c >= len(lib):
             out[r] = None
             continue
-        # margin vs the best alternative with a DIFFERENT case number
-        # (confusing two units of the same case is harmless for sorting)
         case = lib[c].case
         alt_row = [cost[r, k] for k in range(len(lib)) if lib[k].case != case]
         alt_col = [cost[k, c] for k in range(nd) if k != r]
-        alt = min(alt_row + alt_col + [unmatched_cost])
+        alt = min(alt_row + alt_col + [unm[r] + 0.1])  # nothing else close: a clear lead
         out[r] = (c, cost[r, c], alt - cost[r, c])
     return out
 
 
-def learn_shade_refs(dets, lib, result, S, min_iou=0.85, min_margin=0.06):
+def learn_shade_refs(dets, lib, result, S, max_diff=0.15, min_margin=0.05):
     groups = {}
     for r, res in result.items():
         if res is None or dets[r].lab is None:
             continue
         c, _, margin = res
-        if S[r, c] >= min_iou and margin >= min_margin:
+        if S[r, c] <= max_diff and margin >= min_margin:
             groups.setdefault(lib[c].shade, []).append(dets[r].lab)
     return {k: np.median(v, axis=0).tolist() for k, v in groups.items()}
 
 
-def _cand_info(lib, c, iou):
+def _cand_info(lib, c, diff):
     k = lib[c]
     return dict(cand=int(c), case=k.case, shade=k.shade, file=k.file, nest_id=k.nest_id,
-                part_id=k.part_id, iou=round(float(iou), 3))
+                part_id=k.part_id, diff=round(float(diff), 3) if np.isfinite(diff) else None)
 
 
-def run_matching(dets, lib, refs=None, w_color=0.25, ok_iou=0.80, ok_margin=0.04, use_color=True, n_alts=4):
-    """Shape matching (+ optional shade). Each row carries the top alternatives so a
-    reviewer can pick the right case when the match is not auto-accepted."""
-    S = shape_scores(dets, lib)
+def accept_limits(ok_diff, ok_margin, long_piece):
+    """Bridges' outlines can't be traced as tightly, but they rarely look like each other: allow
+    a larger difference, and ask for a clearer lead."""
+    return (ok_diff * 2.0, max(ok_margin, 0.08)) if long_piece else (ok_diff, ok_margin)
+
+
+def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.16, ok_margin=0.04, use_color=True, n_alts=4,
+                 calibrate=True, unmatched=0.30):
+    """Shape matching (+ optional shade). Scores are outline differences in mm (lower is
+    better). Each row carries the top alternatives so a reviewer can pick the right case when
+    the match isn't auto-accepted. Crowns with no fitting file come back UNMATCHED; one that
+    fits a file already taken by another crown just as well gets a note (a second copy?)."""
+    info = {"scale": 1.0, "offset_mm": 0.0}
+    if calibrate:
+        sc, off = calibrate_scale(dets, lib)
+        info = {"scale": sc, "offset_mm": off}
+        dets = rescale_detections(dets, sc, off)
+    S, _ = shape_scores(dets, lib)
     learned = {}
     if use_color and not refs:  # pass 1 shape-only, then learn shade colours from confident matches
-        first = assign(dets, lib, S, np.zeros_like(S), 0.0)
+        first = assign(dets, lib, S, np.zeros_like(S), 0.0, unmatched)
         learned = learn_shade_refs(dets, lib, first, S)
         refs = learned
     Ccol = color_costs(dets, lib, refs or {}) if use_color else np.zeros_like(S)
     wc = w_color if use_color else 0.0
-    result = assign(dets, lib, S, Ccol, wc)
-    cost = (1.0 - S) + wc * Ccol
+    result = assign(dets, lib, S, Ccol, wc, unmatched)
+    cost = np.where(np.isfinite(S), S + wc * Ccol, np.inf)
+    owner_of = {res[0]: r for r, res in result.items() if res is not None}
     rows = []
     for r, d in enumerate(dets):
-        order = [int(c) for c in np.argsort(cost[r]) if S[r, c] > 0][:n_alts]
+        order = [int(c) for c in np.argsort(cost[r]) if np.isfinite(cost[r, c])][:n_alts]
         alts = [_cand_info(lib, c, S[r, c]) for c in order]
         res = result.get(r)
         if res is None:
-            rows.append(dict(det=d.idx, status="UNMATCHED", case="", shade="", file="", nest_id="", part_id="",
-                             iou=0, margin=0, cand=None, alts=alts))
+            row = dict(det=d.idx, status="UNMATCHED", case="", shade="", file="", nest_id="", part_id="",
+                       diff=None, margin=0, cand=None, alts=alts, note="No matching STL file",
+                       long=bool(d.shape.length > 20))
+            if order:
+                j = order[0]
+                other = owner_of.get(j)
+                if other is not None and S[r, j] <= ok_diff and S[r, j] - S[other, j] <= 0.01:
+                    row["note"] = f"Fits {lib[j].file} as closely as crown {dets[other].idx} - a second copy?"
+            rows.append(row)
             continue
         c, _, margin = res
-        ok = S[r, c] >= ok_iou and margin >= ok_margin
+        lim_d, lim_m = accept_limits(ok_diff, ok_margin, d.shape.length > 20)
+        ok = S[r, c] <= lim_d and margin >= lim_m
         rows.append(dict(_cand_info(lib, c, S[r, c]), det=d.idx, status="OK" if ok else "REVIEW",
-                         margin=round(float(margin), 3), alts=alts))
-    return rows, S, learned
+                         margin=round(float(margin), 3), alts=alts, note="", long=bool(d.shape.length > 20)))
+    matched = {row["cand"] for row in rows if row.get("cand") is not None}
+    info["files_without_crown"] = [lib[j].file for j in range(len(lib)) if j not in matched]
+    return rows, S, learned, info
 
 
 def shade_groups(dets, lib, refs, max_de=12.0):
@@ -527,13 +933,39 @@ def shade_groups(dets, lib, refs, max_de=12.0):
             de = des[best]
         if best is None or de > max_de:
             rows.append(dict(det=d.idx, status="UNMATCHED", case="", shade="", file="", nest_id="", part_id="",
-                             iou=0, margin=0, cand=None, alts=[]))
+                             diff=None, margin=0, cand=None, alts=[]))
             continue
         cands = [j for j, c in enumerate(lib) if c.shade == best]
-        alts = [_cand_info(lib, j, 0) for j in cands]
+        alts = [_cand_info(lib, j, np.inf) for j in cands]
         rows.append(dict(det=d.idx, status="SHADE GROUP", case="", shade=best, file="", nest_id="", part_id="",
-                         iou=0, margin=round(de, 1), cand=None, alts=alts))
+                         diff=None, margin=round(de, 1), cand=None, alts=alts))
     return rows
+
+
+def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, background="auto",
+            use_color=False, ok_diff=0.16, ok_margin=0.04, calibrate=True, refs=None, log=print):
+    """Photo + candidate files -> crowns, matches and notes. board_mm=(w, h) uses an entered
+    board size; None measures the board from the markers. background: auto / plain / carbon."""
+    if px_per_mm:
+        s_ = PPM / float(px_per_mm)
+        rect, keepout, region = cv2.resize(img, None, fx=s_, fy=s_, interpolation=cv2.INTER_CUBIC), None, None
+        rinfo = {"photo_px_per_mm": float(px_per_mm)}
+    else:
+        w, h = board_mm if board_mm else (None, None)
+        rect, keepout, region, rinfo = rectify(img, w, h, marker, margin)
+    textured = background == "carbon" or (background == "auto" and background_is_textured(rect))
+    tex = 1.5 if textured else 0.3
+    dets = detect(rect, PPM, keepout, texture_mm=tex, region=region)
+    log(f"{len(dets)} crowns found on the board ({'textured' if textured else 'plain'} background, "
+        f"photo {rinfo.get('photo_px_per_mm', '?')} px/mm)")
+    open_masks(lib, tex if textured else 0.0)
+    rows, S, learned, minfo = run_matching(dets, lib, refs=refs, use_color=use_color, ok_diff=ok_diff,
+                                           ok_margin=ok_margin, calibrate=calibrate)
+    info = dict(rinfo, **minfo, textured=textured)
+    if minfo["scale"] != 1.0:
+        log(f"Scale corrected by {100 * (minfo['scale'] - 1):+.0f}% from the STL files "
+            "(the printed markers may not be exactly 30 mm)")
+    return dict(rect=rect, dets=dets, rows=rows, info=info, learned=learned)
 
 
 # ---------------------------------------------------------------- output
@@ -559,7 +991,7 @@ def annotate(img, dets, rows, path):
         c = col.get(r["status"], (200, 200, 200))
         cv2.drawContours(out, [d.contour], -1, c, max(2, int(fs * 3)))
         x, y, w, h = cv2.boundingRect(d.contour)
-        lines = [f"#{d.idx} {r['case'] or '?'}", f"{r['shade']} {r['iou']:.2f}" if r["case"] else ""]
+        lines = [f"#{d.idx} {r['case'] or 'no file'}", f"{r['shade']} {r['diff']:.2f}mm" if r["case"] and r.get("diff") is not None else ""]
         for k, t in enumerate(lines):
             if t:
                 org = (x, y + h + int((k + 1) * 26 * fs))
@@ -569,7 +1001,7 @@ def annotate(img, dets, rows, path):
 
 
 def write_csv(rows, path):
-    keys = ["det", "status", "case", "shade", "file", "nest_id", "part_id", "iou", "margin"]
+    keys = ["det", "status", "case", "shade", "file", "nest_id", "part_id", "diff", "margin", "note"]
     with open(path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
         w.writeheader()
@@ -634,34 +1066,39 @@ def mat_pdf(path, mat_w=MAT_W, mat_h=MAT_H, marker=30.0, margin=12.0):
 
 
 def marker_sheet_pdf(path, marker=30.0, page_w=215.9, page_h=279.4, board_inset=12.0):
-    """The four markers on one Letter page, to cut out and stick on your own matte black board."""
+    """The four markers on one Letter page, to cut out and stick near the corners of a board."""
     q, inset = QUIET_MM, 22.0
-    spots = {0: (inset, 48), 1: (page_w - inset - marker, 48),
+    spots = {0: (inset, 52), 1: (page_w - inset - marker, 52),
              2: (page_w - inset - marker, page_h - inset - marker - 8), 3: (inset, page_h - inset - marker - 8)}
     names = {0: "Top left", 1: "Top right", 2: "Bottom right", 3: "Bottom left"}
     ops = [_txt(inset, 18, 13, "Crown Matcher markers", bold=True),
-           _txt(inset, 25, 8.5, "Print at 100% (Actual size), not Fit to page. Check the bar below measures 100 mm.")]
-    bx, by = (page_w - 100) / 2, 34.0  # 100 mm scale bar with 10 mm ticks
+           _txt(inset, 25, 8.5, "Print at 100% (Actual size), not Fit to page. Check both bars with a ruler.")]
+    bx, by = (page_w - 100) / 2, 33.0  # 100 mm bar with 10 mm ticks
     ops.append(f"0 g {bx:.2f} {by:.2f} 100 0.5 re f\n")
     for t in range(11):
         h = 3.5 if t % 5 == 0 else 2
         ops.append(f"{bx + t * 10 - 0.2:.2f} {by - h:.2f} 0.4 {h:.2f} re f\n")
     ops.append(_txt(bx + 101.5, by + 1, 7, "100 mm"))
+    ix, iy = (page_w - 101.6) / 2, 41.0  # 4 inch bar with 1/2 inch ticks
+    ops.append(f"0 g {ix:.2f} {iy:.2f} 101.6 0.5 re f\n")
+    for t in range(9):
+        h = 3.5 if t % 2 == 0 else 2
+        ops.append(f"{ix + t * 12.7 - 0.2:.2f} {iy - h:.2f} 0.4 {h:.2f} re f\n")
+    ops.append(_txt(ix + 103.1, iy + 1, 7, "4 in"))
+    outline = marker + 2 * q
     for i, (x, y) in spots.items():
         ops.append(_marker_ops(i, x, y, marker))
-        # dashed cut line on the outer edge of the white border
-        ops.append(f"0.55 G 0.25 w [1.5 1.2] 0 d {x - q:.2f} {y - q:.2f} {marker + 2 * q:.2f} {marker + 2 * q:.2f} re S [] 0 d\n")
+        ops.append(f"0.55 G 0.25 w [1.5 1.2] 0 d {x - q:.2f} {y - q:.2f} {outline:.2f} {outline:.2f} re S [] 0 d\n")
         ops.append(_txt(x - q, y + marker + q + 5, 8, f"{names[i]}  (marker {i})", bold=True))
     steps = [
         "1.  Cut out each marker along the dashed line, keeping its white border. Don't cut into the black.",
-        "2.  Stick each one in the same corner of a matte black board, the same way up as on this sheet.",
-        f"3.  Place them so the outer edge of each black square is {board_inset:g} mm in from the board edges.",
-        "4.  Measure the board's width and height in mm.",
-        "5.  In Crown Matcher, open Advanced and enter the Board width and Board height,",
-        f"     Marker size = {marker:g}, Marker inset = {board_inset:g}.",
+        "2.  Stick each one near the matching corner of the board, the same way up as on this sheet.",
+        "     Exact positions don't matter: the program works out where they are.",
+        f"3.  Measure one marker across its dashed outline. It should be {outline:g} mm ({outline / 25.4:.2f} in).",
+        "     If it isn't, enter what you measured in Crown Matcher under Advanced, Printed marker.",
         "Keep the markers flat and clean. A bent or scuffed marker may not be read.",
     ]
-    ty = 112
+    ty = 116
     for k, line in enumerate(steps):
         ops.append(_txt(inset + 4, ty + k * 5.6 + (3 if k == len(steps) - 1 else 0), 9, line,
                         gray=0.35 if k == len(steps) - 1 else 0.0))
@@ -704,10 +1141,11 @@ def main():
     m.add_argument("--out", default="match_out")
     m.add_argument("--px-per-mm", type=float, help="skip ArUco rectification; photo already top-down at this scale")
     m.add_argument("--shade-refs", help="JSON {shade: [L,a,b]} measured under this camera/lighting")
+    m.add_argument("--board-size", action="store_true", help="use --mat-w/--mat-h instead of measuring the board")
     m.add_argument("--texture-mm", type=float, default=0.3,
                    help="background texture scale to suppress; 1.5 for a carbon-fibre board")
-    m.add_argument("--ok-iou", type=float, default=0.80, help="min silhouette IoU to auto-accept")
-    m.add_argument("--ok-margin", type=float, default=0.04, help="min lead over next-best case to auto-accept")
+    m.add_argument("--ok-diff", type=float, default=0.16, help="max outline difference (mm) to auto-accept")
+    m.add_argument("--ok-margin", type=float, default=0.04, help="min lead (mm) over the next-best case to auto-accept")
     sub.choices["make-mat"].add_argument("--path", default="sorting_mat.pdf")
     a = ap.parse_args()
 
@@ -720,16 +1158,11 @@ def main():
     print("loading STL library ...")
     lib = build_library(a.stl_dir)
     print(f"  {len(lib)} candidate parts")
-    img = imread(a.photo)
-    if a.px_per_mm:
-        s = PPM / a.px_per_mm
-        img, keepout = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC), None
-    else:
-        img, keepout = rectify(img, a.mat_w, a.mat_h, a.marker, a.margin)
-    dets = detect(img, PPM, keepout, a.texture_mm)
-    print(f"  {len(dets)} restorations detected in photo")
     refs = json.loads(Path(a.shade_refs).read_text()) if a.shade_refs else None
-    rows, _, learned = run_matching(dets, lib, refs, ok_iou=a.ok_iou, ok_margin=a.ok_margin)
+    res = analyse(imread(a.photo), lib, board_mm=(a.mat_w, a.mat_h) if a.board_size else None,
+                  marker=a.marker, margin=a.margin, px_per_mm=a.px_per_mm, use_color=bool(refs), refs=refs,
+                  ok_diff=a.ok_diff, ok_margin=a.ok_margin)
+    img, dets, rows, learned = res["rect"], res["dets"], res["rows"], res["learned"]
     if learned:
         (out / "shade_refs_learned.json").write_text(json.dumps(learned, indent=1))
     annotate(img, dets, rows, out / "annotated.jpg")

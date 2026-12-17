@@ -16,19 +16,22 @@ Either way, the interface opens in your browser. A small console window stays op
 
 - **Photo.** A file, or a folder to use its newest photo. You can also drop a photo onto the viewer.
 - **STL folder.** Default `Z:\Core Files Alpha\Milled Cases`.
-- **Day.** Defaults to today. Only STL files saved on this day and the day before are read. Use ‹ › to step back, for example to Friday on a Monday.
+- **Day.** Defaults to the previous workday, because the crowns coming out of the oven were designed on that day and the one before. Only STL files saved on the chosen workday and the workday before are read (Monday reaches back to Friday, plus anything saved over the weekend). ‹ › step by workdays; Today jumps to today.
 - **Output folder.** Each run gets its own dated subfolder.
 
 **Sensitivity.** Strict sends more crowns to review; lenient accepts more automatically. Moving it after a run re-sorts the results instantly.
 
 **Advanced**
 
+- **Units:** metric (mm) or imperial (in), for every length shown and entered.
+- **Printed marker:** what one printed marker measures across its dashed outline (38 mm / 1.50 in at true size). If your printer shrank the sheet, enter what you measure. The program also checks the scale against the STL files and corrects it if it's clearly off.
+- **Measure the board from the markers** (on by default): no need to measure the board or place the markers precisely.
 - **Experimental options, both off by default:**
   - *Shade matching* compares each crown's colour with the shade in the file name.
   - *Nesting reports* limits candidates to parts listed in nesting report PDFs (see below).
-- **Background:** matte board, or carbon-fibre board.
+- **Background:** automatic (default), matte, or carbon fibre.
 - **Scale:** marker board, or a fixed camera.
-- **Board size and marker settings.**
+- **Board size**, only used if you turn off measuring the board from the markers.
 
 ## File names
 
@@ -52,12 +55,16 @@ Each STL is processed once. Its outlines are remembered by name, size and date, 
 
 Press **Print markers** (top right). The app opens a Letter-size PDF with the four corner markers.
 
-1. Print at 100% / Actual size, not Fit to page. Check the 100 mm bar with a ruler.
+1. Print at 100% / Actual size, not Fit to page.
 2. Cut out the markers along the dashed lines, keeping the white border.
-3. Stick each one in the matching corner of a matte black board, the same way up as on the sheet, 12 mm in from the edges.
-4. Measure the board and enter its width and height under Advanced.
+3. Stick one near each corner of the board, the same way up as on the sheet. The exact positions don't matter.
+4. Measure one marker across its dashed outline. It should be 38 mm; if it isn't, enter your measurement under Advanced, Printed marker.
 
-Each black square must measure 30 mm.
+## Results and notices
+
+After a run, a notice at the top of the results says how many crowns have **no matching STL file** (outlined in red on the photo) and lists any **files that weren't found on the board**. A crown that fits a file another crown already took, just as closely, is noted as a possible second copy.
+
+The program prepares the chosen day's STL files in the background as soon as it opens (status under Day), so Match crowns usually doesn't wait for them. Each file is prepared once and remembered.
 
 ## Laying out crowns
 
@@ -68,6 +75,10 @@ One limit to know about: a crown lying upside down has the same outline as its m
 ## Finding a case
 
 Type a case number into **Find a case**, or scan the case barcode with a USB barcode scanner. You don't need to click the box first. Every crown of that case lights up and the view zooms to them, for example "Case 1927722: 2 crowns, #12, #19". Press Esc to clear.
+
+## Case groups
+
+Under Find a case, the ten buttons **0xx** to **9xx** group crowns by the first of their case number's last three digits: 1927349 belongs to 3xx, 1928056 to 0xx. Click one to highlight every crown in that group, list only those, and show their last three digits on the photo; click it again (or press Esc) to show everything. Each button shows how many crowns are in its group.
 
 ## Reviewing and saving
 
@@ -127,7 +138,9 @@ If **Build Windows app** doesn't appear, the upload skipped the `.github` folder
 
 ## Branding
 
-The header shows the Catalis Dental Lab Partners logo. It is `branding/catalis_logo_dark.png`, a version of the supplied logo made for a dark background: the mark is unchanged and the lettering is white. If Catalis has an official reversed logo, save it under the same name and rebuild.
+The header shows the Catalis Dental Lab Partners logo exactly as supplied, on a white plate, built into the interface so it always shows.
+
+If an older copy of Crown Matcher is still running when you start a new version, the new one closes it first. If the screen ever says an older copy is running, close every Crown Matcher window and start it again.
 
 The interface font is TT Norms Pro if it's installed on the PC; otherwise the bundled DM Sans (SIL Open Font License, `fonts/OFL-DMSans.txt`).
 
