@@ -2,3 +2,4 @@ numpy
 scipy
 opencv-python>=4.7
 pypdf
+pygrabber; sys_platform == "win32"

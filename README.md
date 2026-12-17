@@ -16,10 +16,12 @@ Switch **Live** on in the top bar. The screen changes for working with a fixed c
 
 **Setting up (once per station)**
 
-1. Plug in the camera by USB (the IPEVO VZ-R needs no driver), choose it under **Camera → Source** (**Find** looks for connected cameras) and press **Start camera**.
-2. Keep one printed marker in a corner of the view; the scale is read from it automatically (**Calibrate scale** reads it again). Enter the marker's measured size under Advanced → Printed marker.
-3. Set the focus with the **Focus** slider, or press **Auto-focus, then lock**. The sharpness reading below it helps: higher is sharper. Keep **Lock focus and exposure** on. If the camera ignores the slider, **Camera settings…** opens the driver's own focus control.
-4. The program learns what the empty surface looks like by itself. If the lighting or the surface changes, clear the surface and press **Learn empty surface**.
+1. Plug in the camera by USB and choose it under **Camera → Source**; cameras are listed by name. Press **Start camera** (a 4K camera can take a few seconds to open).
+2. Keep one printed marker in a corner of the view, clear the surface and press **Calibrate**: it reads the scale from the marker and learns what the empty surface looks like. Enter the marker's measured size under Advanced → Printed marker.
+3. Set the focus with the **Focus** slider or **Auto-focus, then lock**. If the camera ignores the slider, **Camera settings…** opens the driver's own focus control.
+4. The word under Calibrate says how the picture looks for matching ("Good", or e.g. "Too bright", "Blurry", "Too far", "Lighting"). It only turns orange or red when something really gets in the way, and never stops anything; click it for what to do.
+
+Under Advanced (live mode): **Camera resolution**, **Lock focus and exposure** (on by default) and **Remove confirmed files from the list** (off by default: STL files always stay available, even after their crown was taken away).
 
 **Sorting**
 
@@ -28,8 +30,9 @@ Switch **Live** on in the top bar. The screen changes for working with a fixed c
    - **Green:** matched; taking it away confirms it.
    - **Orange:** two cases are close. Turn it over, or click the right case.
    - **Red:** no STL file in the chosen dates fits it; the message says whether the dates may be the reason.
-3. Click another case to choose it. **Skip** (S) leaves the crown unconfirmed, Enter confirms the suggestion and Ctrl+Z undoes the last confirmation. Click a crown under Recent crowns to correct it.
-4. Each confirmed file leaves the candidate list, so the remaining crowns get easier. No two crowns on the surface are given the same file.
+3. Click another case to choose it; Enter confirms the suggestion and Ctrl+Z undoes the last confirmation. Click a crown under Recent crowns to correct it.
+4. **Clear** (C) wipes the live view and looks at the surface afresh. The program also tidies up by itself: outlines that overlap are reduced to the newest, the view is looked at again every few seconds, and if many unexplained shapes pile up at once it starts over.
+5. No two crowns on the surface are given the same file.
 
 Every live session is saved as a list in the output folder's `Live sessions` folder.
 
@@ -43,16 +46,16 @@ Every live session is saved as a list in the output folder's `Live sessions` fol
 
 **Files**
 
-- **Photo.** A file, or a folder to use its newest photo. You can also drop a photo onto the viewer.
+- **Photo.** A file, or a folder to use its newest photo. You can also drop a photo onto the viewer, or press **Take photo with the camera…** to take it within the program (saved in the output folder under Camera photos).
 - **STL files.** One or more folders (default `Z:\Core Files Alpha\Milled Cases`); **+ Add folder** adds another.
 - **Dates.** From and to. The usual dates are yesterday's workday and the workday before (on a Monday: Thursday and Friday), because the crowns coming out of the oven were designed and milled then; **Usual dates** goes back to them. Only STL files saved in that range are read. When a crown has no matching file, the notice says whether the dates differ from the usual ones (so its file may be outside them) or suggests widening them.
 - **Output folder** is under Advanced. Results are saved automatically: each photo gets a dated folder (match list, labelled photo, sort list, updated after every decision); each live session gets a list.
 
-**Sensitivity.** Strict sends more crowns to review; lenient accepts more automatically. Moving it after a run re-sorts the results instantly.
+**Sensitivity** (under Advanced, both modes). Strict sends more crowns to review; lenient accepts more automatically. Moving it after a run re-sorts the results instantly.
 
 **Advanced**
 
-- **Appearance:** dark (default), light, or patriot (flags, eagles, burgers, cars and fireworks; looks only).
+- **Appearance:** dark (default), light, or patriot (flag stripes, a flag and an eagle, and an air horn on every button press and every crown identified; inches only while it's on).
 - **Units:** metric (mm) or imperial (in), for every length shown and entered.
 - **Printed marker:** what one printed marker measures across its dashed outline (38 mm / 1.50 in at true size). If your printer shrank the sheet, enter what you measure. The program also checks the scale against the STL files and corrects it if it's clearly off.
 - **Measure the board from the markers** (on by default): no need to measure the board or place the markers precisely.
@@ -102,7 +105,7 @@ Browse opens the program's own folder browser: drives and common folders as shor
 
 After a run, a notice at the top of the results says how many crowns have **no matching STL file** (outlined in red on the photo) and lists any **files that weren't found on the board**. A crown that fits a file another crown already took, just as closely, is noted as a possible second copy.
 
-The program prepares the STL files for the chosen dates in the background as soon as it opens or the dates or folders change (status under Dates), in both modes, so Match crowns usually doesn't wait for them. Each file is prepared once and remembered.
+The program prepares the STL files for the chosen dates in the background as soon as it opens or the dates or folders change (status under the Match crowns or camera button), in both modes, so Match crowns usually doesn't wait for them. Each file is prepared once and remembered.
 
 ## Laying out crowns
 
@@ -112,7 +115,7 @@ One limit to know about: a crown lying upside down has the same outline as its m
 
 ## Finding a case
 
-The search box at the top takes a typed, pasted or scanned case number (USB barcode scanners work: they type the digits and press Enter). You don't need to click the box first. Every crown of that case lights up on the full photo, and the box shows which crowns they are, e.g. "2 crowns: #12, #19". Each new scan or paste replaces the previous number automatically, and clicking the box selects the whole number for copying. Press Esc to clear.
+The search box at the top takes a typed, pasted or scanned case number. A USB barcode scanner works wherever the cursor is: its digits arrive a few milliseconds apart, so the program recognises a scan even if the cursor is in another field (that field keeps its value) and puts the number in the search box. You don't need to click the box first. Every crown of that case lights up on the full photo, and the box shows which crowns they are, e.g. "2 crowns: #12, #19". Each new scan or paste replaces the previous number automatically, and clicking the box selects the whole number for copying. Press Esc to clear.
 
 The photo stays still while you search, pick a case group or click through the list; only the highlighting changes. Zoom with the mouse wheel or the + and - buttons. If you prefer the photo to zoom onto whatever you select, turn on **Zoom to the selection** under Advanced.
 

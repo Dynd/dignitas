@@ -25,7 +25,7 @@ a = Analysis(
     pathex=["."],
     datas=[("crown_matcher_ui.html", "."), ("fonts/DMSans.ttf", "fonts"), ("fonts/OFL-DMSans.txt", "fonts"),
            ("branding/catalis_logo_dark.png", "branding")] + tess,
-    hiddenimports=["tkinter", "tkinter.filedialog", "pypdf"],
+    hiddenimports=["tkinter", "tkinter.filedialog", "pypdf", "pygrabber", "pygrabber.dshow_graph", "comtypes", "comtypes.client"],
     excludes=["matplotlib", "pandas", "IPython", "PyQt5", "PyQt6", "PySide2", "PySide6",
               "notebook", "pytest", "sklearn", "skimage", "torch", "tensorflow"],
     noarchive=False,

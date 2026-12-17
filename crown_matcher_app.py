@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "1.7.0"  # the interface checks it carries the same number
+VERSION = "1.8.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -92,7 +92,7 @@ DEFAULTS = {
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "theme": "dark", "mode": "static",
-    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_scale": 0.97,
+    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_scale": 0.97, "live_eliminate": False,
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
 }
@@ -433,6 +433,7 @@ class LiveControl:
 
     def start(self, body):
         cfg = dict(load_settings(), **(body.get("settings") or {}))
+        CAM.close()  # one program at a time can use the camera
         out_dir = Path(str(cfg["out_dir"]).strip().strip('"'))
         with self.lock:
             if self.sess is not None:
@@ -443,6 +444,7 @@ class LiveControl:
                 sess.px_per_mm = float(cfg["live_px_per_mm"])
             if cfg.get("live_scale"):
                 sess.scale_corr = float(cfg["live_scale"])  # what this station learned last time
+            sess.eliminate = bool(cfg.get("live_eliminate", False))
             sess.set_limits(*thresholds(cfg["sensitivity"]))
             self.sess = sess
         dirs = stl_folders(cfg)
@@ -479,6 +481,54 @@ class LiveControl:
 
 
 LIVE = LiveControl()
+
+
+class CameraForPhoto:
+    """Photo mode's own camera: a live preview and a full-resolution picture on request. Uses
+    the live-mode camera instead if that is already running."""
+
+    def __init__(self):
+        self.cap, self.lock = None, threading.Lock()
+
+    def _frame_source(self):
+        if LIVE.sess is not None and LIVE.sess.running and LIVE.sess.frame is not None:
+            return LIVE.sess
+        return self.cap
+
+    def open(self, body):
+        cfg = dict(load_settings(), **(body.get("settings") or {}))
+        if LIVE.sess is not None and LIVE.sess.running:
+            return {"shared": True}
+        with self.lock:
+            if self.cap is None:
+                idx = int(str(cfg.get("live_source", "camera:0")).split(":")[-1])
+                self.cap = lv.CaptureSession(idx, cfg.get("live_res", "3840x2160"))
+        return {"shared": False}
+
+    def jpeg(self):
+        src = self._frame_source()
+        return getattr(src, "view_jpg", None) if src is not None else None
+
+    def snap(self, body):
+        src = self._frame_source()
+        f = getattr(src, "frame", None) if src is not None else None
+        if f is None:
+            raise RuntimeError("No camera picture yet - give it a moment.")
+        cfg = dict(load_settings(), **(body.get("settings") or {}))
+        folder = Path(str(cfg["out_dir"]).strip().strip('"')) / "Camera photos"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{datetime.now():%Y-%m-%d %H%M%S}.jpg"
+        cm.imwrite(path, f, 95)
+        return {"path": str(path)}
+
+    def close(self):
+        with self.lock:
+            if self.cap is not None:
+                self.cap.close()
+            self.cap = None
+
+
+CAM = CameraForPhoto()
 
 
 class _ThreadRouter(io.TextIOBase):
@@ -774,6 +824,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, LIVE.sess.state())
             if u.path == "/api/live/cameras":
                 return self._send(200, {"cameras": lv.list_cameras()})
+            if u.path == "/api/camera/stream":  # photo mode's camera preview
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                last, t_end = None, time.time() + 600
+                try:
+                    while time.time() < t_end and (CAM.cap is not None or (LIVE.sess is not None and LIVE.sess.running)):
+                        jpg = CAM.jpeg()
+                        if jpg is not None and jpg is not last:
+                            self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                                             str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
+                            last = jpg
+                        time.sleep(0.08)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
             if u.path == "/api/live/stream":  # live picture as a motion-JPEG stream
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -838,11 +905,26 @@ class Handler(BaseHTTPRequestHandler):
                 if LIVE.sess is not None:
                     LIVE.sess.set_limits(*thresholds(body.get("sensitivity", 50)))
                 return self._send(200, {"ok": True})
+            if u.path == "/api/live/clear":
+                if LIVE.sess is not None:
+                    LIVE.sess.clear()
+                return self._send(200, {"ok": True})
+            if u.path == "/api/live/options":
+                if LIVE.sess is not None and "eliminate" in body:
+                    LIVE.sess.eliminate = bool(body["eliminate"])
+                return self._send(200, {"ok": True})
+            if u.path == "/api/camera/open":  # photo mode: take a picture with the camera
+                return self._send(200, CAM.open(body))
+            if u.path == "/api/camera/snap":
+                return self._send(200, CAM.snap(body))
+            if u.path == "/api/camera/close":
+                CAM.close()
+                return self._send(200, {"ok": True})
             if u.path == "/api/live/calibrate":
                 if LIVE.sess is None:
                     raise RuntimeError("Start the camera first.")
                 LIVE.sess.marker_mm = float(load_settings()["marker"])
-                ppm = LIVE.sess.calibrate()
+                ppm = LIVE.sess.calibrate_all()
                 st = load_settings()
                 st["live_px_per_mm"] = ppm
                 st["v"] = SETTINGS_VERSION

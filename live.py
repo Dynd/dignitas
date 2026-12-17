@@ -52,20 +52,9 @@ class CameraSource:
             self.lock(focus)
 
     def _focus_range(self):
-        """The driver's focus range: ask for far too much and too little and see what sticks."""
-        try:
-            cur = self.cap.get(cv2.CAP_PROP_FOCUS)
-            self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
-            self.cap.set(cv2.CAP_PROP_FOCUS, 100000)
-            hi = self.cap.get(cv2.CAP_PROP_FOCUS)
-            self.cap.set(cv2.CAP_PROP_FOCUS, -100000)
-            lo = self.cap.get(cv2.CAP_PROP_FOCUS)
-            self.cap.set(cv2.CAP_PROP_FOCUS, cur)
-            if hi > lo and hi < 100000:
-                return float(lo), float(hi)
-        except cv2.error:
-            pass
-        return 0.0, 255.0  # the usual UVC range when the driver won't say
+        """The focus range in the driver's units. Most USB (UVC) cameras use 0-255; asking a
+        driver for values far outside its range can hang it, so this isn't probed."""
+        return 0.0, float(os.environ.get("CM_FOCUS_MAX", 255))
 
     def set_focus(self, percent):
         """Manual focus as a percentage of the camera's range (autofocus off)."""
@@ -187,15 +176,77 @@ class FolderSource:
         pass
 
 
-def list_cameras(max_index=4):
-    found = []
+def _windows_camera_names():
+    """Camera names as Windows lists them (usually the same order as DirectShow)."""
+    if os.name != "nt":
+        return []
+    try:
+        import subprocess
+        cmd = ["powershell", "-NoProfile", "-Command",
+               "Get-PnpDevice -Class Camera,Image -Status OK | Select-Object -ExpandProperty FriendlyName"]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=8,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return [ln.strip() for ln in out.splitlines() if ln.strip()]
+    except Exception:
+        return []
+
+
+def list_cameras(max_index=6):
+    """Cameras that are really there, with their names.
+
+    Best: DirectShow's own list (pygrabber), in exactly the order OpenCV numbers cameras.
+    Otherwise: try each number - DirectShow says a camera is "open" at every number, so a
+    number only counts if it delivers a picture - and pair them with Windows' camera names."""
+    try:
+        from pygrabber.dshow_graph import FilterGraph
+        names = list(FilterGraph().get_input_devices())
+        return [{"id": f"camera:{i}", "name": n} for i, n in enumerate(names)]
+    except Exception:
+        pass
     api = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
+    working = []
     for i in range(max_index):
         cap = cv2.VideoCapture(i, api)
-        if cap.isOpened():
-            found.append({"id": f"camera:{i}", "name": f"Camera {i + 1}"})
+        ok = bool(cap.isOpened() and cap.read()[0])
         cap.release()
-    return found
+        if ok:
+            working.append(i)
+        elif i >= max(2, len(working) + 1):
+            break  # cameras are numbered without gaps
+    names = _windows_camera_names()
+    if names and len(names) == len(working):
+        return [{"id": f"camera:{i}", "name": n} for i, n in zip(working, names)]
+    return [{"id": f"camera:{i}", "name": f"Camera {k + 1}"} for k, i in enumerate(working)]
+
+
+class CaptureSession:
+    """Just a camera picture (for taking a board photo in photo mode)."""
+
+    def __init__(self, index=0, res="3840x2160"):
+        self.src = CameraSource(index, res, lock=False)
+        self.frame, self.view_jpg, self.running = None, None, True
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        last = 0.0
+        while self.running:
+            f = self.src.read()
+            if f is None:
+                time.sleep(0.05)
+                continue
+            self.frame = f
+            if time.time() - last > 0.08:
+                last = time.time()
+                sc = min(1.0, 1280 / f.shape[1])
+                ok, buf = cv2.imencode(".jpg", cv2.resize(f, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA),
+                                       [cv2.IMWRITE_JPEG_QUALITY, 78])
+                if ok:
+                    self.view_jpg = buf.tobytes()
+
+    def close(self):
+        self.running = False
+        time.sleep(0.1)
+        self.src.close()
 
 
 # ---------------------------------------------------------------- the session
@@ -221,6 +272,12 @@ class LiveSession:
         self.empty_frames = []
         self.relearn = False
         self.focus_score = 0.0
+        self.error = None
+        self.eliminate = False   # confirmed files stay in the list unless this is switched on
+        self.identified = 0      # counts crowns given a case (the interface reacts to it)
+        self.health = ("Good", "ok", "", "")
+        self.last_frame_t = 0.0
+        self.moving_since = None
         # The camera sees each crown's outline a little above the surface (closer to the lens)
         # and the marker's printed size is only approximately known, so outlines come out a few
         # percent large. The correction starts from the value measured on the training photos and
@@ -239,23 +296,40 @@ class LiveSession:
         self.limits = (float(ok_diff), float(ok_margin))
 
     def start(self, source, res="3840x2160", lock=True, test_dir="", focus=None):
+        """Opens the camera in the background (a 4K camera can take a few seconds) and
+        returns at once; the status says when the picture is there or what went wrong."""
         self.stop()
-        if str(source).startswith("folder") or source == "test":
-            self.src = FolderSource(test_dir)
-        else:
-            self.src = CameraSource(int(str(source).split(":")[-1]), res, lock, focus)
         self.running = True
-        self.status = "Starting the camera"
-        threading.Thread(target=self._grab_loop, daemon=True).start()
-        threading.Thread(target=self._work_loop, daemon=True).start()
-        return {"size": self.src.size, "focus": self.get_focus()}
+        self.status, self.hint, self.error = "Starting the camera", "Opening the camera - this can take a few seconds.", None
+
+        def open_and_run():
+            try:
+                if str(source).startswith("folder") or source == "test":
+                    src = FolderSource(test_dir)
+                else:
+                    src = CameraSource(int(str(source).split(":")[-1]), res, lock, focus)
+            except Exception as e:
+                self.running = False
+                self.status, self.hint, self.error = "Camera problem", str(e), str(e)
+                return
+            if not self.running:  # stopped while opening
+                src.close()
+                return
+            self.src = src
+            threading.Thread(target=self._grab_loop, daemon=True).start()
+            self._work_loop()
+        threading.Thread(target=open_and_run, daemon=True).start()
+        return {"starting": True}
 
     def stop(self):
         self.running = False
-        time.sleep(0.15)
-        if self.src is not None:
-            self.src.close()
-        self.src = None
+        time.sleep(0.2)
+        src, self.src = self.src, None
+        if src is not None:
+            try:
+                src.close()
+            except Exception:
+                pass
         self.status = "Camera off"
 
     def camera_settings(self):
@@ -300,6 +374,27 @@ class LiveSession:
         self.relearn = True
         return self.px_per_mm
 
+    def calibrate_all(self):
+        """One step: read the marker for the scale, and learn the empty surface again from
+        the next still picture (crowns lying there are painted out)."""
+        if self.frame is None:
+            raise RuntimeError("No camera picture yet.")
+        ppm = self.calibrate()
+        self.reset_background()
+        return ppm
+
+    def clear(self):
+        """Wipe the live view: forget the crowns on the surface (nothing is confirmed) and look
+        at the surface afresh."""
+        with self.lock:
+            for e in self.tracks:
+                if e["decision"] is None:
+                    e["decision"] = "cleared"
+            self.tracks, self.current = [], None
+            self.relearn = True
+            self._force = True
+            self.status, self.hint = "Cleared", ""
+
     def reset_background(self):
         """Learn the empty surface again from the next still picture (the surface must be empty)."""
         with self.lock:
@@ -318,12 +413,17 @@ class LiveSession:
                 self.frame, self.frame_t = f, time.time()
 
     def _work_loop(self):
-        prev, still_since, analysed, last_sharp = None, None, None, 0.0
+        prev, still_since, analysed, last_sharp, last_look, last_health = None, None, None, 0.0, 0.0, 0.0
+        self._force = False
         while self.running:
             time.sleep(0.12)
             with self.lock:
-                f = self.frame
-            if f is None:
+                f, ft = self.frame, self.frame_t
+            now = time.time()
+            if f is None or now - ft > 3.0:
+                if self.src is not None and f is not None:
+                    self.health = ("No picture", "alert", "The camera stopped sending pictures.",
+                                   "Check the USB cable, close other programs that use the camera, then stop and start the camera.")
                 continue
             if not self.px_per_mm or (not self.marker_boxes and now_tick(self)):
                 try:
@@ -331,10 +431,10 @@ class LiveSession:
                     self.log(f"Live: scale set from the marker, {self.px_per_mm:.1f} px/mm")
                 except RuntimeError:
                     if not self.px_per_mm:
-                        self.status, self.hint = "Needs a marker", "Put one printed marker in a corner of the view, then press Calibrate scale."
+                        self.status, self.hint = "Needs a marker", "Put one printed marker in a corner of the view, then press Calibrate."
+                        self._check_health(f, moving=False)
                         self._render(f)
                         continue
-            now = time.time()
             if now - last_sharp > 1.0:
                 self.focus_score, last_sharp = sharpness(f), now
             small = cv2.cvtColor(cv2.resize(f, (480, int(480 * f.shape[0] / f.shape[1])), interpolation=cv2.INTER_AREA),
@@ -344,15 +444,23 @@ class LiveSession:
             differs = lambda a, b: int(np.count_nonzero(np.abs(a - b) > 25)) >= 30
             moving = prev is not None and differs(small, prev)
             prev = small
+            if now - last_health > 1.5:
+                self._check_health(f, moving)
+                last_health = now
             if moving:
                 still_since = None
+                self.moving_since = self.moving_since or now
                 self.status = "Hold still" if self.tracks else "Place a crown"
                 self._render(f)
                 continue
+            self.moving_since = None
             still_since = still_since or now
-            changed = analysed is None or differs(small, analysed) or self.relearn
-            if now - still_since >= 0.3 and changed:
-                analysed = small
+            changed = analysed is None or differs(small, analysed) or self.relearn or self._force
+            # look again every few seconds even if nothing seems to have changed, so the view
+            # can never stay stuck on crowns that are gone
+            due = now - last_look > 2.5
+            if now - still_since >= 0.3 and (changed or due):
+                analysed, last_look, self._force = small, now, False
                 t0 = time.time()
                 try:
                     self._analyse(f)
@@ -362,6 +470,54 @@ class LiveSession:
             elif now - still_since > 6 and not self.tracks and now - self.bg_t > 30:
                 self._learn_empty(f)  # follow slow lighting changes while nothing is on the surface
             self._render(f)
+
+    # ---- picture health (passive: only says something when matching really suffers)
+    def _check_health(self, f, moving):
+        try:
+            self.health = self._health(f, moving)
+        except Exception:
+            self.health = ("Good", "ok", "", "")
+
+    def _health(self, f, moving):
+        g = cv2.cvtColor(cv2.resize(f, (640, int(640 * f.shape[0] / f.shape[1])), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        surf = None
+        if self.surface is not None:
+            m, _ = self.surface
+            surf = cv2.resize(m.astype(np.uint8), (g.shape[1], g.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+        area = g[surf] if surf is not None and surf.mean() > 0.05 else g
+        med = float(np.median(area))
+        if not self.px_per_mm:
+            return ("No marker", "alert", "The scale can't be read: no printed marker is visible.",
+                    "Put one printed marker flat in a corner of the view, then press Calibrate.")
+        if med < 18:
+            return ("Too dark", "alert", "The surface is almost black in the picture, so crown edges are hard to see.",
+                    "Add light or raise the exposure in Camera settings.")
+        if med > 225 or float(np.mean(area > 250)) > 0.25:
+            return ("Too bright", "alert", "Much of the surface is washed out to white, so crowns blend into it.",
+                    "Lower the exposure in Camera settings, turn the light down, or use a darker matte surface.")
+        if self.px_per_mm < 4.5:
+            return ("Too far", "alert", f"The camera sees {self.px_per_mm:.1f} pixels per mm; a crown is only about "
+                    f"{self.px_per_mm * 10:.0f} pixels across, too little to tell crowns apart.",
+                    "Lower the camera or zoom in so the work area is smaller (about 15 x 10 cm is ideal at 4K).")
+        if self.focus_score and self.focus_score < 8:
+            return ("Blurry", "alert", "The picture is out of focus, which blurs the crown outlines.",
+                    "Use the Focus slider or Auto-focus, then lock.")
+        if self.moving_since and time.time() - self.moving_since > 12:
+            return ("Moving", "warn", "The picture has kept changing for a while (a hand in view, a flickering light or a camera that moves).",
+                    "Keep hands out of view between crowns and make sure the camera is fixed and the lights don't flicker.")
+        if surf is not None and surf.mean() < 0.3:
+            return ("Surface", "warn", "Only a small part of the picture looks like a plain work surface.",
+                    "Use a plain matte surface that fills most of the view, without patterns or seams.")
+        if self.bg_lab is not None and not moving and not self.tracks:
+            lo = 2.5 / self.px_per_mm
+            lab_s = cv2.cvtColor(cv2.resize(f, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB)
+            if lab_s.shape == self.bg_small.shape:
+                ch = self._change(lab_s, self.bg_small)
+                sm, _ = self.surface
+                if sm.shape == ch.shape and float(np.mean(ch[sm] > 35)) > 0.08:
+                    return ("Lighting", "warn", "The empty surface looks different from when it was learned (light or camera changed).",
+                            "Clear the surface and press Calibrate.")
+        return ("Good", "ok", "The picture looks fine for matching.", "")
 
     # ---- empty-surface model (the camera doesn't move, so "what changed" is the crowns)
     def learn_background(self, frames):
@@ -520,6 +676,8 @@ class LiveSession:
         return out
 
     def _pool(self, keep_file=None):
+        if not self.eliminate:
+            return list(self.pool_all)  # files stay available even after their crown was taken away
         taken = {e["file"] for e in self.entries if e["decision"] in ("auto", "confirmed") and e["file"]}
         taken.discard(keep_file)
         return [c for c in self.pool_all if c.file not in taken]
@@ -602,6 +760,7 @@ class LiveSession:
                 self.tracks.append(e)
                 self._new_look(e, d)
                 self.current = e
+            self._tidy()
             self._settle()
             if not self.tracks:
                 self.status, self.hint = "Place a crown", ""
@@ -609,6 +768,35 @@ class LiveSession:
             elif self.current not in self.tracks:
                 self.current = self.tracks[-1]
             self._set_status()
+
+    def _tidy(self):
+        """Crowns can't overlap. Overlapping outlines mean the view got confused (a crown found
+        twice, a reflection, an outline left behind): keep the newest. And if many unexplained
+        things pile up at once, start the view over."""
+        boxes = {e["id"]: cv2.boundingRect(e["contour"]) for e in self.tracks if e.get("contour") is not None}
+        drop = set()
+        for a in self.tracks:
+            for b in self.tracks:
+                if a["id"] >= b["id"] or a["id"] in drop or b["id"] in drop or a["id"] not in boxes or b["id"] not in boxes:
+                    continue
+                ax, ay, aw, ah = boxes[a["id"]]
+                bx, by, bw, bh = boxes[b["id"]]
+                ix = max(0, min(ax + aw, bx + bw) - max(ax, bx))
+                iy = max(0, min(ay + ah, by + bh) - max(ay, by))
+                if ix * iy > 0.3 * min(aw * ah, bw * bh):
+                    drop.add(a["id"])  # the older one
+        for e in self.tracks:
+            if e["id"] in drop and e["decision"] is None:
+                e["decision"] = "cleared"
+        self.tracks = [e for e in self.tracks if e["id"] not in drop]
+        unexplained = [e for e in self.tracks if e.get("status") == "none" and e["decision"] is None]
+        if len(self.tracks) > 10 or len(unexplained) > 4:
+            for e in self.tracks:
+                if e["decision"] is None:
+                    e["decision"] = "cleared"
+            self.tracks, self.current = [], None
+            self.reset_background()  # something changed in the whole picture: look at it afresh
+            self.hint = "The view was reset: too many unexplained shapes at once."
 
     def _patch(self, f, centre):
         """A small picture of the crown and its surroundings, to notice when it was touched."""
@@ -655,6 +843,9 @@ class LiveSession:
                      alts=[dict(file=c.file, case=c.case, shade=c.shade, diff=round(v, 3)) for c, v in ranked[:5]])
             if best:
                 taken.add(best.file)
+            if status == "ok" and not e.get("_counted"):
+                e["_counted"] = True
+                self.identified += 1
 
     def _set_status(self):
         e = self.current
@@ -759,7 +950,8 @@ class LiveSession:
                         ms=round(self.timing * 1000), session_file=str(self.session_file),
                         source_done=bool(getattr(self.src, "done", False)), focus=self.get_focus(),
                         sharpness=round(self.focus_score), surface_learned=self.bg_lab is not None,
-                        scale_corr=round(self.scale_corr, 3))
+                        scale_corr=round(self.scale_corr, 3), identified=self.identified, error=self.error,
+                        health=dict(zip(("word", "level", "detail", "advice"), self.health)), eliminate=self.eliminate)
 
     def _render(self, f):
         """Picture for the live view: every crown's outline in its status colour, with its case."""
@@ -801,7 +993,7 @@ class LiveSession:
                 w.writerow(["time", "crown", "result", "case", "file", "outline difference", "lead", "second look"])
                 for e in self.entries:
                     w.writerow([e["t"], e["id"], {"auto": "matched automatically", "confirmed": "confirmed by hand",
-                                                  "nofile": "no file", "skipped": "skipped"}.get(e["decision"], "on camera"),
+                                                  "nofile": "no file", "skipped": "skipped", "cleared": "cleared"}.get(e["decision"], "on camera"),
                                 e.get("case", ""), e.get("file", ""), e.get("diff", ""), e.get("margin", ""),
                                 "yes" if e.get("flipped") else ""])
         except OSError:
