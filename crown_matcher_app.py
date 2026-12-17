@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "1.4.0"  # the interface checks it carries the same number
+VERSION = "1.5.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -46,6 +46,7 @@ import csv
 import io
 import json
 import os
+import re
 import secrets
 import socket
 import string
@@ -89,7 +90,7 @@ DEFAULTS = {
     "photo": "", "stl_dir": DEFAULT_STL_DIR, "reports_dir": "",
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
-    "units": "mm", "board_auto": True,
+    "units": "mm", "board_auto": True, "auto_zoom": False,
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
 }
@@ -134,7 +135,7 @@ def thresholds(sensitivity):
     (mm) and the smallest lead (mm) over the next-best case."""
     s = min(max(float(sensitivity), 0.0), 100.0)
     lerp = lambda a, b, c: (a + (b - a) * s / 50) if s <= 50 else (b + (c - b) * (s - 50) / 50)
-    return round(lerp(0.12, 0.16, 0.22), 3), round(lerp(0.08, 0.04, 0.015), 3)
+    return round(lerp(0.14, 0.18, 0.25), 3), round(lerp(0.06, 0.02, 0.006), 3)
 
 
 def resolve_photo(text):
@@ -180,26 +181,53 @@ def native_pick(kind, initial):
             os.remove(out)
 
 
-def list_dir(path, want_files):
+def quick_places(extra=()):
+    """Starting points for the built-in folder browser: drives and the usual folders."""
+    places = []
+    if os.name == "nt":
+        places += [{"name": f"{d}:", "path": f"{d}:\\"} for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
+    home = Path.home()
+    for name in ("Desktop", "Documents", "Pictures", "Downloads"):
+        if (home / name).is_dir():
+            places.append({"name": name, "path": str(home / name)})
+    for pth in extra:
+        if pth and Path(pth).is_dir() and all(x["path"] != str(Path(pth)) for x in places):
+            places.append({"name": Path(pth).name or str(pth), "path": str(Path(pth))})
+    return places
+
+
+def list_dir(path, want_files, limit=600):
+    """Folder listing for the built-in browser. One directory read (os.scandir), no per-file
+    look-ups, so even a network folder with thousands of STL files opens quickly. Photos are
+    listed newest first."""
     if not path:
-        if os.name == "nt":
-            drives = [f"{d}:\\" for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
-            return {"path": "", "parent": None, "dirs": drives, "files": []}
-        path = "/"
+        path = "/" if os.name != "nt" else ""
+    if not path:  # Windows "This PC": the drives
+        return {"path": "", "parent": None, "dirs": [x["path"] for x in quick_places() if len(x["path"]) <= 3],
+                "files": [], "more": 0}
     p = Path(path)
     if not p.is_dir():
         raise RuntimeError(f"{p} is not a folder.")
-    dirs, files = [], []
-    with contextlib.suppress(PermissionError):
-        for e in sorted(p.iterdir(), key=lambda x: x.name.lower()):
-            if e.name.startswith((".", "$")):
-                continue
-            if e.is_dir():
-                dirs.append(e.name)
-            elif want_files and e.suffix.lower() in IMAGE_EXT:
-                files.append(e.name)
+    dirs, files, skipped = [], [], 0
+    try:
+        with os.scandir(p) as it:
+            for e in it:
+                if e.name.startswith((".", "$", "~")):
+                    continue
+                try:
+                    if e.is_dir():
+                        dirs.append(e.name)
+                    elif want_files and os.path.splitext(e.name)[1].lower() in IMAGE_EXT:
+                        files.append((e.stat().st_mtime, e.name))
+                except OSError:
+                    continue
+    except PermissionError:
+        raise RuntimeError(f"No permission to open {p}.") from None
+    dirs.sort(key=str.lower)
+    files.sort(reverse=True)
+    more = max(0, len(dirs) - limit) + max(0, len(files) - limit)
     parent = str(p.parent) if p.parent != p else ("" if os.name == "nt" else None)
-    return {"path": str(p), "parent": parent, "dirs": dirs, "files": files}
+    return {"path": str(p), "parent": parent, "dirs": dirs[:limit], "files": [f for _, f in files[:limit]], "more": more}
 
 
 # ---------------------------------------------------------------- matching job
@@ -210,13 +238,17 @@ class Job:
 
     def reset(self):
         self.state, self.stage, self.progress, self.error = "idle", "", 0.0, None
+        self.started = time.time()
+        self.clock = None
         self.log, self.notes, self.result, self.version = [], [], None, 0
         self.ctx = {}
 
-    def say(self, stage=None, progress=None, line=None):
+    def say(self, stage=None, progress=None, line=None, frac=None):
         with self.lock:
             if stage is not None:
                 self.stage = stage
+                if self.clock is not None:
+                    self.clock.stage(stage, frac)
             if progress is not None:
                 self.progress = float(progress)
             if line:
@@ -224,6 +256,65 @@ class Job:
 
 
 JOB = Job()
+
+# ---------------------------------------------------------------- time-left estimate
+TIMINGS_FILE = DATA_DIR / "timings.json"
+STAGES = [("photo", "Reading the photo", 0.6), ("markers", "Finding the corner markers", 1.2),
+          ("detect", "Finding the crowns", 2.6), ("outlines", "Preparing the STL outlines", 0.6),
+          ("scale", "Checking the photo's scale", 0.6), ("compare", "Comparing crown", 0.6),
+          ("assign", "Working out the best match", 0.3), ("save", "Saving results", 1.2)]
+
+
+class Clock:
+    """Time left from how long each stage took on this PC before (learned from past runs, so
+    a slower PC gets slower estimates), refined live while a stage runs."""
+
+    def __init__(self):
+        learned = load_json(TIMINGS_FILE, {})
+        self.expect = {k: float(learned.get(k, d)) for k, _, d in STAGES}
+        self.done = {}
+        self.cur, self.cur_t, self.cur_frac = None, time.time(), 0.0
+        self.prep = None  # (fraction, started) while STL files are being prepared
+
+    def stage(self, text, frac=None):
+        if text.startswith(("Preparing STL files", "Looking for STL files")):
+            if self.prep is None:
+                self.prep = [0.0, time.time()]
+            if frac is not None:
+                self.prep[0] = frac
+            return
+        key = next((k for k, prefix, _ in STAGES if text.startswith(prefix)), None)
+        if key is None:
+            return
+        if key != self.cur:
+            if self.cur is not None:
+                self.done[self.cur] = time.time() - self.cur_t
+            self.cur, self.cur_t = key, time.time()
+        m = re.match(r"Comparing crown (\d+) of (\d+)", text)
+        self.cur_frac = int(m.group(1)) / max(1, int(m.group(2))) if m else 0.0
+
+    def left(self):
+        keys = [k for k, _, _ in STAGES]
+        if self.cur is None:
+            rest = sum(self.expect.values())
+            if self.prep is not None:
+                f, t0 = self.prep
+                el = time.time() - t0
+                rest += el * (1 - f) / f if f > 0.05 else 10.0
+            return rest
+        i = keys.index(self.cur)
+        in_cur = time.time() - self.cur_t
+        exp_cur = self.expect[self.cur]
+        cur_left = max(0.3, exp_cur * (1 - self.cur_frac) if self.cur_frac else exp_cur - in_cur)
+        return cur_left + sum(self.expect[k] for k in keys[i + 1:])
+
+    def finish(self):
+        if self.cur is not None:
+            self.done[self.cur] = time.time() - self.cur_t
+        learned = load_json(TIMINGS_FILE, {})
+        for k, v in self.done.items():
+            learned[k] = round(0.5 * float(learned.get(k, self.expect[k])) + 0.5 * v, 2)
+        save_json(TIMINGS_FILE, learned)
 
 
 class Prep:
@@ -234,6 +325,7 @@ class Prep:
         self.lock = threading.Lock()
         self.key, self.thread = None, None
         self.state, self.text, self.files, self.lib, self.error = "idle", "", [], None, None
+        self.frac = 0.0
 
     def status(self):
         with self.lock:
@@ -245,6 +337,7 @@ class Prep:
             if self.key == key and self.state in ("running", "ready"):
                 return
             self.key, self.state, self.text, self.files, self.lib, self.error = key, "running", "Looking for STL files", [], None, None
+            self.frac = 0.0
         t = threading.Thread(target=self._work, args=(key,), daemon=True)
         self.thread = t
         t.start()
@@ -265,22 +358,23 @@ class Prep:
                 key, text=f"Looking for STL files: {seen:,} checked, {n} from these days"))
             self._say(key, files=files, text=f"Preparing {len(files)} STL files")
             lib = cm.build_library(stl_dir, cache_dir=CACHE_DIR, files=files, progress=lambda k, n: self._say(
-                key, text=f"Preparing STL files {k} of {n}"))
+                key, text=f"Preparing STL files {k} of {n}", frac=k / max(n, 1)))
             self._say(key, lib=lib, state="ready", text=f"{len(files)} STL files ready")
         except Exception as e:
             self._say(key, state="error", error=str(e), text=str(e))
 
     def get(self, stl_dir, day, wait_say):
-        """Library for this folder/day: reuse the background work, waiting for it if needed."""
+        """Library for this folder/day: reuse the background work, waiting for it if needed.
+        wait_say(text, fraction_done) is called while waiting."""
         self.start(stl_dir, day)
         while True:
             with self.lock:
-                st, text, lib, files, err = self.state, self.text, self.lib, list(self.files), self.error
+                st, text, lib, files, err, frac = self.state, self.text, self.lib, list(self.files), self.error, self.frac
             if st == "ready":
                 return files, lib
             if st == "error":
                 raise RuntimeError(err)
-            wait_say(text)
+            wait_say(text, frac)
             time.sleep(0.3)
 
 
@@ -319,11 +413,13 @@ class _LogWriter(io.TextIOBase):
 
 def run_job(cfg):
     job = JOB
+    job.clock = Clock()
     if not isinstance(sys.stdout, _ThreadRouter):
         sys.stdout = _ThreadRouter(sys.stdout)
     sys.stdout.routes[threading.get_ident()] = _LogWriter(job)
     try:
         _run(job, cfg)
+        job.clock.finish()
         job.state = "done"
         job.say(stage="Done", progress=1.0)
     except Exception as e:  # report every failure in the interface, in plain words
@@ -353,7 +449,9 @@ def _run(job, cfg):
     run_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. candidate files (usually already prepared in the background)
-    files, lib = PREP.get(stl_dir, str(day), lambda t: job.say(stage=t, progress=0.1))
+    prep_ready = PREP.status()["state"] == "ready" and PREP.key == (stl_dir, str(day))
+    span_prep = 0.0 if prep_ready else 0.5  # share of the bar for preparing files, if still needed
+    files, lib = PREP.get(stl_dir, str(day), lambda t, f: job.say(stage=t, frac=f))
     job.say(line=f"{len(files)} STL files from {span} in {stl_dir}")
     if not files:
         raise RuntimeError(f"No STL files from {span} were found in {stl_dir}. Check the day and the folder.")
@@ -386,13 +484,15 @@ def _run(job, cfg):
     job.say(line=f"{len(lib)} candidate files, {cases} cases")
 
     # 2. photo -> crowns -> matches
-    job.say(stage="Reading the photo", progress=0.5, line=f"Photo: {photo}")
+    a0 = 0.02 + span_prep  # the analysis fills the rest of the bar
+    stage_say = lambda text, f: job.say(stage=text)
+    stage_say("Reading the photo", 0.0)
+    job.say(line=f"Photo: {photo}")
     img = cm.imread(photo)
     if img is None:
         raise RuntimeError(f"Could not open the photo {photo}.")
     ok_diff, ok_margin = thresholds(cfg["sensitivity"])
     refs = load_json(SHADE_FILE, {}) if use_shade else None
-    job.say(stage="Finding crowns and matching them to files", progress=0.6)
     try:
         res = cm.analyse(img, lib,
                          board_mm=None if cfg.get("board_auto", True) or cfg["scale_mode"] != "mat"
@@ -400,7 +500,8 @@ def _run(job, cfg):
                          marker=float(cfg["marker"]), margin=float(cfg["margin"]),
                          px_per_mm=float(cfg["px_per_mm"]) if cfg["scale_mode"] == "fixed" else None,
                          background=cfg.get("background", "auto"), use_color=use_shade, refs=refs or None,
-                         ok_diff=ok_diff, ok_margin=ok_margin, log=lambda m: job.say(line=m))
+                         ok_diff=ok_diff, ok_margin=ok_margin, log=lambda m: job.say(line=m),
+                         progress=stage_say)
     except RuntimeError as e:
         raise RuntimeError(f"{e}. Make sure all four corner markers are in the photo.") from None
     rect, dets, rows, info = res["rect"], res["dets"], res["rows"], res["info"]
@@ -556,7 +657,14 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/job":
                 since = int(q.get("since", 0))
                 with JOB.lock:
-                    return self._send(200, {"state": JOB.state, "stage": JOB.stage, "progress": JOB.progress,
+                    el = time.time() - JOB.started
+                    eta, p = None, JOB.progress
+                    if JOB.state == "running" and JOB.clock is not None:
+                        eta = round(JOB.clock.left(), 1)
+                        p = max(JOB.progress, min(0.98, el / max(el + eta, 1e-6)))
+                        JOB.progress = p
+                    return self._send(200, {"state": JOB.state, "stage": JOB.stage, "progress": p,
+                                            "elapsed": round(el, 1), "eta": eta,
                                             "error": JOB.error, "log": JOB.log[since:], "log_len": len(JOB.log),
                                             "notes": JOB.notes, "version": JOB.version})
             if u.path == "/api/prep":
@@ -567,6 +675,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, JOB.ctx.get("jpg", b""), "image/jpeg") if JOB.ctx else self._send(404, {})
             if u.path == "/api/listdir":
                 return self._send(200, list_dir(q.get("path", ""), q.get("files") == "1"))
+            if u.path == "/api/places":
+                st = load_settings()
+                return self._send(200, {"places": quick_places([st.get("stl_dir"), st.get("out_dir"),
+                                                                 str(Path(st.get("photo") or "").parent) if st.get("photo") else ""])})
             return self._send(404, {"error": "not found"})
         except Exception as e:
             return self._send(400, {"error": str(e)})

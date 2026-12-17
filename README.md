@@ -60,6 +60,14 @@ Press **Print markers** (top right). The app opens a Letter-size PDF with the fo
 3. Stick one near each corner of the board, the same way up as on the sheet. The exact positions don't matter.
 4. Measure one marker across its dashed outline. It should be 38 mm; if it isn't, enter your measurement under Advanced, Printed marker.
 
+## Progress
+
+After pressing Match crowns, the bar under the button shows what the program is doing and about how long is left. The estimate learns from earlier runs on the same PC.
+
+## Choosing folders
+
+Browse opens the program's own folder browser: drives and common folders as shortcuts, a path box you can type or paste into, and a filter. It opens network folders with thousands of files quickly. The standard Windows dialog is still available from the browser's "Windows dialog" button.
+
 ## Results and notices
 
 After a run, a notice at the top of the results says how many crowns have **no matching STL file** (outlined in red on the photo) and lists any **files that weren't found on the board**. A crown that fits a file another crown already took, just as closely, is noted as a possible second copy.
@@ -74,7 +82,9 @@ One limit to know about: a crown lying upside down has the same outline as its m
 
 ## Finding a case
 
-Type a case number into **Find a case**, or scan the case barcode with a USB barcode scanner. You don't need to click the box first. Every crown of that case lights up and the view zooms to them, for example "Case 1927722: 2 crowns, #12, #19". Press Esc to clear.
+The search box at the top takes a typed, pasted or scanned case number (USB barcode scanners work: they type the digits and press Enter). You don't need to click the box first. Every crown of that case lights up on the full photo, and the box shows which crowns they are, e.g. "2 crowns: #12, #19". Each new scan or paste replaces the previous number automatically, and clicking the box selects the whole number for copying. Press Esc to clear.
+
+The photo stays still while you search, pick a case group or click through the list; only the highlighting changes. Zoom with the mouse wheel or the + and - buttons. If you prefer the photo to zoom onto whatever you select, turn on **Zoom to the selection** under Advanced.
 
 ## Case groups
 
@@ -150,7 +160,7 @@ Sintered parts match the STL at 1:1, because the CAM enlargement factor cancels 
 
 For each STL, the program renders the top-down outline of every resting position. Each crown in the photo is outlined in millimetres and compared with every candidate outline, allowing any rotation but never mirroring.
 
-One assignment for the whole board then pairs crowns with files. A match is accepted automatically only when the outline fits well and clearly beats the best alternative with a different case number.
+One assignment for the whole board then pairs crowns with files. A match is accepted automatically when the outline fits closely and the match is stable: taking that case away from the crown would make the best arrangement of the whole board noticeably worse. That is smarter than comparing a crown with its runner-up alone, because a runner-up file that clearly belongs to another crown doesn't make the match doubtful.
 
 ## Testing
 

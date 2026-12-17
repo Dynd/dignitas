@@ -722,18 +722,55 @@ def _pose_table(lib):
     return np.array(P), np.array(owner), shapes
 
 
+class _SigTable:
+    """Best-rotation correlation of every crown signature with every pose signature, computed
+    once (batched FFTs). Because the best rotation doesn't depend on a uniform scale or outline
+    offset, the RMS difference for any scale/offset then follows in closed form - which makes
+    checking the photo's scale against the files almost free."""
+
+    def __init__(self, D, P, owner, nfiles, chunk=24):
+        self.D, self.P, self.owner, self.nf = D, P, owner, nfiles
+        FP = np.conj(np.fft.rfft(P, axis=1))
+        self.cmax = np.empty((len(D), len(P)))
+        self.rot = np.empty((len(D), len(P)), int)
+        for a in range(0, len(D), chunk):
+            FD = np.fft.rfft(D[a:a + chunk], axis=1)
+            # corr[i, k, s] = sum_t D_i[t] P_k[t + s]  (same convention as sig_rms)
+            C = np.fft.irfft(np.conj(FP)[None, :, :] * np.conj(FD)[:, None, :], n=NA, axis=2)
+            self.rot[a:a + chunk] = np.argmax(C, axis=2)
+            self.cmax[a:a + chunk] = np.max(C, axis=2)
+        self.d2, self.dsum = (D ** 2).sum(1), D.sum(1)
+        self.p2, self.psum = (P ** 2).sum(1), P.sum(1)
+        order = np.argsort(owner, kind="stable")
+        self.order = order
+        self.starts = np.r_[0, np.flatnonzero(np.diff(owner[order])) + 1]
+
+    def rms(self, scale=1.0, offset=0.0):
+        ss = (scale ** 2 * self.d2[:, None] - 2 * scale * offset * self.dsum[:, None] + NA * offset ** 2
+              + self.p2[None, :] - 2 * scale * self.cmax + 2 * offset * self.psum[None, :])
+        return np.sqrt(np.maximum(ss, 0) / NA)
+
+    def per_file(self, scale=1.0, offset=0.0):
+        """(R, pose, rot): best pose per crown x file."""
+        rms = self.rms(scale, offset)[:, self.order]
+        R = np.minimum.reduceat(rms, self.starts, axis=1)
+        nd = len(self.D)
+        pose = np.zeros((nd, self.nf), int)
+        rot = np.zeros((nd, self.nf), int)
+        for j, a in enumerate(self.starts):
+            b = self.starts[j + 1] if j + 1 < len(self.starts) else rms.shape[1]
+            k = self.order[a + np.argmin(rms[:, a:b], axis=1)]
+            pose[:, self.owner[self.order[a]]] = k
+        files = self.owner[self.order[self.starts]]
+        out_R = np.full((nd, self.nf), 99.0)
+        out_R[:, files] = R
+        rot = np.take_along_axis(self.rot, pose, axis=1)
+        return out_R, pose, rot
+
+
 def _rms_matrix(D, P, owner, nfiles, scale=1.0, offset=0.0):
     """Best (over poses and rotations) RMS radial difference for every crown x file."""
-    R = np.full((len(D), nfiles), 99.0)
-    pose = np.zeros((len(D), nfiles), int)
-    rot = np.zeros((len(D), nfiles), int)
-    for i in range(len(D)):
-        rms, k = sig_rms(D[i] * scale - offset, P)
-        for j in range(nfiles):
-            idx = np.flatnonzero(owner == j)
-            b = idx[np.argmin(rms[idx])]
-            R[i, j], pose[i, j], rot[i, j] = rms[b], b, k[b]
-    return R, pose, rot
+    return _SigTable(D, P, owner, nfiles).per_file(scale, offset)
 
 
 def calibrate_scale(dets, lib, lo=0.84, hi=1.10):
@@ -746,19 +783,14 @@ def calibrate_scale(dets, lib, lo=0.84, hi=1.10):
     nf = len(lib)
     if nf < 4 or len(D) < 4:
         return 1.0, 0.0
+    T = _SigTable(D, P, owner, nf)
     def quality(sc, off):
-        R, _, _ = _rms_matrix(D, P, owner, nf, sc, off)
+        R = T.per_file(sc, off)[0]
         return float(np.sort(R.min(0))[: max(3, nf * 3 // 4)].mean())
     base = quality(1.0, 0.0)
     best = (base, 1.0, 0.0)
-    for sc in np.arange(lo, hi + 1e-9, 0.02):
-        for off in (-0.2, 0.0, 0.2):
-            q = quality(sc, off)
-            if q < best[0]:
-                best = (q, sc, off)
-    q0, sc0, off0 = best
-    for sc in np.arange(sc0 - 0.015, sc0 + 0.016, 0.005):
-        for off in np.arange(off0 - 0.1, off0 + 0.11, 0.05):
+    for sc in np.arange(lo, hi + 1e-9, 0.01):
+        for off in (-0.2, -0.1, 0.0, 0.1, 0.2):
             q = quality(sc, off)
             if q < best[0]:
                 best = (q, sc, off)
@@ -789,7 +821,7 @@ def rescale_detections(dets, scale, offset_mm, ppm=PPM):
     return out
 
 
-def shape_scores(dets, lib, top_k=8, min_iou=0.80):
+def shape_scores(dets, lib, top_k=8, min_iou=0.80, progress=None):
     """Outline difference of every crown with its most likely files, in mm (lower is better),
     scaled for size so a bridge and a single crown are judged alike. Fast: outline signatures
     pick the best resting pose, rotation and the top_k files per crown; only those get the
@@ -800,6 +832,8 @@ def shape_scores(dets, lib, top_k=8, min_iou=0.80):
     S = np.full((len(dets), len(lib)), np.inf)
     mm = np.full((len(dets), len(lib)), np.inf)
     for i, d in enumerate(dets):
+        if progress and i % 5 == 0:
+            progress(i, len(dets))
         order = np.argsort(R[i])
         cand = list(order[:top_k]) + [j for j in order[top_k:] if R[i, j] <= 1.3 * R[i, order[0]]][:6]
         for j in cand:
@@ -826,25 +860,33 @@ def color_costs(dets, lib, refs, de_scale=10.0):
 
 def assign(dets, lib, S, Ccol, w_color, unmatched_cost=0.30):
     """One-to-one assignment of crowns to files on outline difference (+ optional shade
-    penalty), with a 'no match' option. Margin = lead over the best alternative with a
-    DIFFERENT case number (two units of one case are interchangeable for sorting)."""
+    penalty), with a 'no match' option.
+
+    Confidence ("margin") is the assignment's stability: how much worse the best assignment of
+    the whole board becomes if this crown is NOT allowed this case. That is smarter than
+    comparing a crown with its runner-up alone: if the runner-up file clearly belongs to some
+    other crown, the match is secure even when the two outlines are close. Other units of the
+    same case are excluded together, because mixing them up is harmless for sorting."""
     cost = np.where(np.isfinite(S), S + w_color * Ccol, 10.0)
-    nd = len(dets)
+    nd, nf = len(dets), len(lib)
     # bridges are few and their outlines are harder to trace exactly, so a long piece may differ
     # a little more from its file before it counts as having no file
-    unm = np.array([unmatched_cost * (1.35 if d.shape.length > 20 else 1.0) for d in dets])
+    unm = np.array([unmatched_cost * (1.35 if d.shape.length > 15 else 1.0) for d in dets])
     full = np.hstack([cost, np.repeat(unm[:, None], nd, axis=1)])
     rows, cols = linear_sum_assignment(full)
+    base = full[rows, cols].sum()
+    case_cols = {}
+    for k, c in enumerate(lib):
+        case_cols.setdefault(c.case, []).append(k)
     out = {}
     for r, c in zip(rows, cols):
-        if c >= len(lib):
+        if c >= nf:
             out[r] = None
             continue
-        case = lib[c].case
-        alt_row = [cost[r, k] for k in range(len(lib)) if lib[k].case != case]
-        alt_col = [cost[k, c] for k in range(nd) if k != r]
-        alt = min(alt_row + alt_col + [unm[r] + 0.1])  # nothing else close: a clear lead
-        out[r] = (c, cost[r, c], alt - cost[r, c])
+        f2 = full.copy()
+        f2[r, case_cols[lib[c].case]] = 50.0
+        a, b = linear_sum_assignment(f2)
+        out[r] = (c, cost[r, c], float(f2[a, b].sum() - base))
     return out
 
 
@@ -868,21 +910,24 @@ def _cand_info(lib, c, diff):
 def accept_limits(ok_diff, ok_margin, long_piece):
     """Bridges' outlines can't be traced as tightly, but they rarely look like each other: allow
     a larger difference, and ask for a clearer lead."""
-    return (ok_diff * 2.0, max(ok_margin, 0.08)) if long_piece else (ok_diff, ok_margin)
+    return (ok_diff * 2.0, max(ok_margin, 0.05)) if long_piece else (ok_diff, ok_margin)
 
 
-def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.16, ok_margin=0.04, use_color=True, n_alts=4,
-                 calibrate=True, unmatched=0.30):
+def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.02, use_color=True, n_alts=4,
+                 calibrate=True, unmatched=0.30, progress=None):
     """Shape matching (+ optional shade). Scores are outline differences in mm (lower is
     better). Each row carries the top alternatives so a reviewer can pick the right case when
     the match isn't auto-accepted. Crowns with no fitting file come back UNMATCHED; one that
     fits a file already taken by another crown just as well gets a note (a second copy?)."""
+    say = progress or (lambda text, f: None)
     info = {"scale": 1.0, "offset_mm": 0.0}
     if calibrate:
+        say("Checking the photo's scale against the files", 0.0)
         sc, off = calibrate_scale(dets, lib)
         info = {"scale": sc, "offset_mm": off}
         dets = rescale_detections(dets, sc, off)
-    S, _ = shape_scores(dets, lib)
+    S, _ = shape_scores(dets, lib, progress=lambda k, n: say(f"Comparing crown {k} of {n} with the files", 0.15 + 0.6 * k / max(n, 1)))
+    say("Working out the best match for every crown", 0.8)
     learned = {}
     if use_color and not refs:  # pass 1 shape-only, then learn shade colours from confident matches
         first = assign(dets, lib, S, np.zeros_like(S), 0.0, unmatched)
@@ -901,7 +946,7 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.16, ok_margin=0.0
         if res is None:
             row = dict(det=d.idx, status="UNMATCHED", case="", shade="", file="", nest_id="", part_id="",
                        diff=None, margin=0, cand=None, alts=alts, note="No matching STL file",
-                       long=bool(d.shape.length > 20))
+                       long=bool(d.shape.length > 15))
             if order:
                 j = order[0]
                 other = owner_of.get(j)
@@ -910,10 +955,10 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.16, ok_margin=0.0
             rows.append(row)
             continue
         c, _, margin = res
-        lim_d, lim_m = accept_limits(ok_diff, ok_margin, d.shape.length > 20)
+        lim_d, lim_m = accept_limits(ok_diff, ok_margin, d.shape.length > 15)
         ok = S[r, c] <= lim_d and margin >= lim_m
         rows.append(dict(_cand_info(lib, c, S[r, c]), det=d.idx, status="OK" if ok else "REVIEW",
-                         margin=round(float(margin), 3), alts=alts, note="", long=bool(d.shape.length > 20)))
+                         margin=round(float(margin), 3), alts=alts, note="", long=bool(d.shape.length > 15)))
     matched = {row["cand"] for row in rows if row.get("cand") is not None}
     info["files_without_crown"] = [lib[j].file for j in range(len(lib)) if j not in matched]
     return rows, S, learned, info
@@ -943,9 +988,12 @@ def shade_groups(dets, lib, refs, max_de=12.0):
 
 
 def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, background="auto",
-            use_color=False, ok_diff=0.16, ok_margin=0.04, calibrate=True, refs=None, log=print):
+            use_color=False, ok_diff=0.18, ok_margin=0.02, calibrate=True, refs=None, log=print, progress=None):
     """Photo + candidate files -> crowns, matches and notes. board_mm=(w, h) uses an entered
-    board size; None measures the board from the markers. background: auto / plain / carbon."""
+    board size; None measures the board from the markers. background: auto / plain / carbon.
+    progress(text, fraction) reports the stage (fractions follow measured stage times)."""
+    say = progress or (lambda text, f: None)
+    say("Finding the corner markers", 0.03)
     if px_per_mm:
         s_ = PPM / float(px_per_mm)
         rect, keepout, region = cv2.resize(img, None, fx=s_, fy=s_, interpolation=cv2.INTER_CUBIC), None, None
@@ -953,14 +1001,17 @@ def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, b
     else:
         w, h = board_mm if board_mm else (None, None)
         rect, keepout, region, rinfo = rectify(img, w, h, marker, margin)
+    say("Finding the crowns on the board", 0.20)
     textured = background == "carbon" or (background == "auto" and background_is_textured(rect))
     tex = 1.5 if textured else 0.3
     dets = detect(rect, PPM, keepout, texture_mm=tex, region=region)
+    say("Preparing the STL outlines for this photo", 0.55)
     log(f"{len(dets)} crowns found on the board ({'textured' if textured else 'plain'} background, "
         f"photo {rinfo.get('photo_px_per_mm', '?')} px/mm)")
     open_masks(lib, tex if textured else 0.0)
     rows, S, learned, minfo = run_matching(dets, lib, refs=refs, use_color=use_color, ok_diff=ok_diff,
-                                           ok_margin=ok_margin, calibrate=calibrate)
+                                           ok_margin=ok_margin, calibrate=calibrate,
+                                           progress=lambda text, f: say(text, 0.63 + 0.37 * f))
     info = dict(rinfo, **minfo, textured=textured)
     if minfo["scale"] != 1.0:
         log(f"Scale corrected by {100 * (minfo['scale'] - 1):+.0f}% from the STL files "
