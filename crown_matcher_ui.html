@@ -478,7 +478,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 <script>
 "use strict";
 const TOKEN = "__CM_TOKEN__";
-const UI_VERSION = "1.3.0";
+const UI_VERSION = "1.4.0";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
