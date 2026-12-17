@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Crown Matcher</title>
 <style>
+@font-face { font-family: "CM Sans"; src: url("/fonts/DMSans.ttf") format("truetype"); font-weight: 100 1000; font-display: swap; }
 :root {
   color-scheme: dark;
   --black: #000000;
@@ -22,11 +23,12 @@
   --ok: #7fae7b;
   --review: #e08a3c;
   --none: #c9584c;
-  --font: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+  --font: "TT Norms Pro", "TT Norms", "CM Sans", "Segoe UI", system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { margin: 0; height: 100%; background: var(--black); color: var(--text); font: 13px/1.45 var(--font); }
+html, body { margin: 0; height: 100%; background: var(--black); color: var(--text); font: 13px/1.45 var(--font);
+  font-optical-sizing: auto; -webkit-font-smoothing: antialiased; }
 button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 1px solid var(--gold-hi); outline-offset: 2px; }
 .num, .case, .fit, .count b, input[type=number] { font-variant-numeric: tabular-nums; }
@@ -38,12 +40,7 @@ button, input, select { font: inherit; color: inherit; }
 .brand .mark { width: 2px; height: 18px; background: linear-gradient(var(--gold-hi), var(--gold-lo)); }
 .brand .name { font-size: 17px; font-weight: 300; letter-spacing: .02em; }
 .brand .org { color: var(--text-3); padding-left: 14px; border-left: 1px solid var(--line); }
-.conn { display: flex; align-items: center; gap: 8px; background: none; border: 1px solid transparent; border-radius: 3px;
-  padding: 5px 10px; color: var(--text-2); cursor: pointer; }
-.conn:hover { border-color: var(--line-2); color: var(--text); }
-.conn .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
-.conn.on .dot { background: var(--ok); }
-.conn.off .dot { background: var(--review); }
+.hdrbtn { height: 30px; }
 
 /* ---------- layout */
 .app { display: grid; grid-template-columns: 340px minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); height: calc(100% - 52px); }
@@ -52,7 +49,7 @@ button, input, select { font: inherit; color: inherit; }
 .setup { border-right: 1px solid var(--line); }
 .results { border-left: 1px solid var(--line); }
 .scroll { overflow-y: auto; flex: 1; min-height: 0; position: relative; }
-.check, .seg label, .puck { position: relative; } /* keep visually hidden inputs inside their scroll area */
+.check, .seg label { position: relative; } /* keep visually hidden inputs inside their scroll area */
 
 section, details.adv { padding: 18px 20px 20px; border-bottom: 1px solid var(--line); }
 h2 { margin: 0 0 12px; font-size: 13px; font-weight: 600; letter-spacing: .01em; }
@@ -92,21 +89,6 @@ input[type=number] { width: 84px; }
 .check span.d { color: var(--text-3); font-size: 12px; }
 .warn { color: var(--review); font-size: 12px; margin: 6px 0 0; }
 .warn.info { color: var(--text-2); }
-
-/* date + pucks */
-.daterow { display: flex; gap: 6px; align-items: center; }
-.daterow input { flex: 1; }
-.step { width: 32px; padding: 0; }
-.pucks { margin-top: 10px; border: 1px solid var(--line); border-radius: 3px; max-height: 220px; overflow-y: auto; }
-.pucks:empty { display: none; }
-.puck { display: grid; grid-template-columns: 18px 1fr auto auto; gap: 10px; align-items: center; padding: 6px 10px;
-  border-bottom: 1px solid var(--line); cursor: pointer; }
-.puck:last-child { border-bottom: 0; }
-.puck:hover { background: var(--hover); }
-.puck .id { font-variant-numeric: tabular-nums; }
-.puck .meta { color: var(--text-3); font-size: 12px; }
-.puck .sh { color: var(--text-2); font-size: 12px; min-width: 34px; text-align: right; }
-.addrow { display: flex; gap: 6px; margin-top: 8px; }
 
 /* slider */
 .slider { margin: 4px 0 6px; }
@@ -161,13 +143,15 @@ details.adv[open] summary { margin-bottom: 14px; }
 .crown.ok, .crown.confirmed { stroke: var(--ok); }
 .crown.review { stroke: var(--review); }
 .crown.none { stroke: var(--none); }
-.crown.sel { stroke: var(--gold-hi); stroke-width: 3; }
+.crown.sel, .crown.found { stroke: var(--gold-hi); stroke-width: 3; }
+.halo.found { stroke-width: 5; }
 .crown.dim { opacity: .35; }
 .tag { fill: var(--text); paint-order: stroke; stroke: #000; stroke-width: 3px; stroke-linejoin: round; pointer-events: none;
   font-family: var(--font); font-variant-numeric: tabular-nums; }
 .tag.review { fill: var(--review); }
 .tag.none { fill: var(--none); }
-.tag.sel { fill: var(--gold-hi); }
+.tag.sel, .tag.found { fill: var(--gold-hi); }
+.tag.dim { opacity: .3; }
 .empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; color: var(--text-2); pointer-events: none; padding: 24px; }
 .empty .frame { border: 1px dashed var(--line-2); padding: 34px 44px; max-width: 440px; }
 .empty p { margin: 0; }
@@ -200,6 +184,11 @@ details.adv[open] summary { margin-bottom: 14px; }
 .sumtools { display: flex; gap: 6px; margin-top: 14px; }
 .sumtools .btn { flex: 1; }
 
+.find { padding: 12px 20px; border-bottom: 1px solid var(--line); }
+.findrow { display: flex; gap: 6px; }
+#findMsg { min-height: 0; }
+#findMsg:empty { display: none; }
+#findMsg.hit { color: var(--gold-hi); }
 .list { flex: 1; overflow-y: auto; min-height: 0; }
 .listhead, .row { display: grid; grid-template-columns: 12px 30px 1fr 44px 46px; gap: 8px; align-items: center; padding: 0 20px; }
 .listhead { height: 30px; color: var(--text-3); font-size: 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
@@ -266,7 +255,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 <body>
 <header class="bar">
   <div class="brand"><span class="mark" aria-hidden="true"></span><span class="name">Crown Matcher</span><span class="org">PanAm Dental Laboratory</span></div>
-  <button class="conn" id="connBtn" type="button"><span class="dot"></span><span id="connText">Oqcam</span></button>
+  <button class="btn gold hdrbtn" id="markersBtn" type="button" title="Opens a Letter-size PDF of the four corner markers">Print markers</button>
 </header>
 
 <div class="app">
@@ -289,6 +278,11 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
           <p class="hint">Use this if yesterday's files have already moved out of the STL folder.</p>
         </div>
         <div class="field">
+          <label class="lbl" for="reports_dir">Oqcam reports folder</label>
+          <div class="path"><input type="text" id="reports_dir" data-key="reports_dir" spellcheck="false"><button class="btn" type="button" data-browse="reports_dir" data-kind="folder">Browse</button></div>
+          <p class="hint">Where Oqcam's auto-download saves the nesting reports. Subfolders are searched too.</p>
+        </div>
+        <div class="field">
           <label class="lbl" for="out_dir">Output folder</label>
           <div class="path"><input type="text" id="out_dir" data-key="out_dir" spellcheck="false"><button class="btn" type="button" data-browse="out_dir" data-kind="folder">Browse</button></div>
           <p class="hint">Each run gets its own dated folder here.</p>
@@ -301,22 +295,9 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
           <span><b>STL shape</b><span class="d">Compare each crown's outline with the design files.</span></span></label>
         <label class="check"><input type="checkbox" id="use_shade" data-key="use_shade"><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="#d4b57c" stroke-width="1.8"/></svg></span>
           <span><b>Shade</b><span class="d">Use the zirconia shade to tell look-alike crowns apart.</span></span></label>
-        <label class="check"><input type="checkbox" id="use_oqcam" data-key="use_oqcam"><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="#d4b57c" stroke-width="1.8"/></svg></span>
-          <span><b>Oqcam reports</b><span class="d">Only consider parts milled on the chosen day, and check each file against Oqcam.</span></span></label>
+        <label class="check"><input type="checkbox" id="use_reports" data-key="use_reports"><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="#d4b57c" stroke-width="1.8"/></svg></span>
+          <span><b>Oqcam reports</b><span class="d">Only consider parts listed in the recent nesting reports, and use each puck's shade.</span></span></label>
         <p class="warn" id="checkWarn" hidden></p>
-      </section>
-
-      <section id="daySec">
-        <h2>Milling day</h2>
-        <div class="daterow">
-          <button class="btn step" type="button" id="dayPrev" aria-label="Previous day">‹</button>
-          <input type="date" id="mill_date" aria-label="Milling day">
-          <button class="btn step" type="button" id="dayNext" aria-label="Next day">›</button>
-          <button class="btn gold" type="button" id="loadPucks">Load pucks</button>
-        </div>
-        <p class="hint" id="puckHint">Crowns out of the oven today were milled yesterday. Load the pucks to leave out any that aren't in this oven run.</p>
-        <div class="pucks" id="pucks" role="group" aria-label="Pucks"></div>
-        <div class="addrow"><input type="text" id="addPuck" placeholder="Add a puck, e.g. N-001-5460" spellcheck="false"><button class="btn" type="button" id="addPuckBtn">Add</button></div>
       </section>
 
       <section>
@@ -329,6 +310,10 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
       <details class="adv">
         <summary>Advanced</summary>
         <div class="field">
+          <div class="grid2"><span>Reports from the last</span><span><input type="number" id="report_days" data-key="report_days" min="0" step="1"> days</span></div>
+          <p class="hint">Older reports are skipped. 0 uses every report in the folder.</p>
+        </div>
+        <div class="field">
           <label class="lbl">Background</label>
           <div class="seg"><label><input type="radio" name="background" value="plain">Matte mat</label><label><input type="radio" name="background" value="carbon">Carbon-fibre board</label></div>
         </div>
@@ -338,9 +323,10 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
           <p class="hint" id="scaleHint"></p>
         </div>
         <div class="field" id="matDims">
+          <p class="hint" style="margin:0 0 8px">Measure the board the markers are stuck on. Inset is the gap from the board edge to each black marker square.</p>
           <div class="grid2">
-            <span>Mat width, mm</span><input type="number" id="mat_w" data-key="mat_w" step="1">
-            <span>Mat height, mm</span><input type="number" id="mat_h" data-key="mat_h" step="1">
+            <span>Board width, mm</span><input type="number" id="mat_w" data-key="mat_w" step="1">
+            <span>Board height, mm</span><input type="number" id="mat_h" data-key="mat_h" step="1">
             <span>Marker size, mm</span><input type="number" id="marker" data-key="marker" step="0.5">
             <span>Marker inset, mm</span><input type="number" id="margin" data-key="margin" step="0.5">
           </div>
@@ -388,27 +374,14 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
         <button class="btn" type="button" id="openBtn" disabled>Open folder</button>
       </div>
     </div>
+    <div class="find">
+      <div class="findrow"><input type="text" id="findCase" placeholder="Find a case: scan or type the number" spellcheck="false" autocomplete="off" inputmode="numeric" aria-describedby="findMsg"><button class="btn" type="button" id="findClear" hidden>Clear</button></div>
+      <p class="hint" id="findMsg" role="status"></p>
+    </div>
     <div class="list" id="list"><div class="listempty">Results appear here after a run.</div></div>
     <div class="detail" id="detail"></div>
   </aside>
 </div>
-
-<dialog id="oqDlg">
-  <form method="dialog">
-    <div class="dlg">
-      <h2>Oqcam settings</h2>
-      <p class="lead">Use the API client ID and secret from the Oqcam team. A normal Oqcam login won't work here.</p>
-      <div class="field"><label class="lbl" for="oqBase">API address</label><input type="text" id="oqBase" spellcheck="false"></div>
-      <div class="field"><label class="lbl" for="oqId">Client ID</label><input type="text" id="oqId" spellcheck="false" autocomplete="off"></div>
-      <div class="field"><label class="lbl" for="oqSecret">Client secret</label><input type="password" id="oqSecret" autocomplete="new-password"></div>
-      <p class="hint">Saved on this PC only, in your user profile. Leave a field empty to keep what's saved.</p>
-    </div>
-    <div class="dlgfoot"><span class="msg" id="oqMsg"></span>
-      <button class="btn" type="button" id="oqTest">Test connection</button>
-      <button class="btn" value="cancel">Close</button>
-      <button class="btn solid" type="button" id="oqSave">Save</button></div>
-  </form>
-</dialog>
 
 <dialog id="fsDlg">
   <form method="dialog">
@@ -439,7 +412,7 @@ async function api(path, body, opts = {}) {
   return data;
 }
 
-const S = {settings: {}, pucks: null, selected: new Set(), added: [], result: null, filter: "all", sel: null,
+const S = {settings: {}, result: null, filter: "all", sel: null, find: null,
            view: {x: 0, y: 0, k: 1}, logLen: 0, polling: null};
 
 /* ---------- settings */
@@ -460,8 +433,6 @@ async function loadSettings() {
   }
   for (const name of ["background", "scale_mode"])
     for (const r of $$(`input[name=${name}]`)) r.checked = r.value === S.settings[name];
-  $("#mill_date").value = S.settings.mill_date;
-  delete S.settings.mill_date;
   refreshUI();
 }
 for (const el of $$("[data-key]")) el.addEventListener("input", () => { S.settings[el.dataset.key] = readField(el); refreshUI(); saveSettings(); });
@@ -469,12 +440,11 @@ for (const r of $$("input[name=background], input[name=scale_mode]")) r.addEvent
 
 function refreshUI() {
   const st = S.settings;
-  $("#daySec").hidden = !st.use_oqcam;
   const warn = $("#checkWarn");
   warn.hidden = true; warn.className = "warn info";
   if (!st.use_shape && !st.use_shade) { warn.textContent = "Turn on STL shape or Shade. At least one is needed to identify crowns."; warn.className = "warn"; warn.hidden = false; }
   else if (!st.use_shape) { warn.textContent = "Shade only: crowns are grouped by shade and you pick each case. It uses shade colours saved from an earlier full run."; warn.hidden = false; }
-  else if (!st.use_oqcam) { warn.textContent = "Every STL file in the folders is a candidate, so matching is slower and less certain."; warn.hidden = false; }
+  else if (!st.use_reports) { warn.textContent = "Every STL file in the folders is a candidate, so matching is slower and less certain."; warn.hidden = false; }
   const sl = $("#sensitivity");
   sl.style.setProperty("--pct", `${sl.value}%`);
   const th = thresholds(sl.value);
@@ -527,74 +497,11 @@ $("#fsList").addEventListener("click", e => {
 });
 $("#fsUse").addEventListener("click", () => { fsTarget.value = fsCur; fsTarget.dispatchEvent(new Event("input")); $("#fsDlg").close(); });
 
-/* ---------- Oqcam */
-async function refreshConn() {
-  try {
-    const s = await api("/api/oqcam/status");
-    $("#connBtn").className = "conn " + (s.configured ? "on" : "off");
-    $("#connText").textContent = s.configured ? "Oqcam ready" : "Set up Oqcam";
-    $("#oqBase").value = s.base_url; $("#oqId").placeholder = s.client_id || "";
-  } catch { /* offline */ }
-}
-$("#connBtn").addEventListener("click", () => { $("#oqMsg").textContent = ""; $("#oqDlg").showModal(); });
-async function saveCreds() {
-  await api("/api/oqcam/credentials", {base_url: $("#oqBase").value.trim(), client_id: $("#oqId").value.trim(), client_secret: $("#oqSecret").value});
-  $("#oqSecret").value = ""; $("#oqId").value = "";
-  await refreshConn();
-}
-$("#oqSave").addEventListener("click", async () => {
-  try { await saveCreds(); $("#oqMsg").className = "msg ok"; $("#oqMsg").textContent = "Saved"; } catch (e) { $("#oqMsg").className = "msg err"; $("#oqMsg").textContent = e.message; }
-});
-$("#oqTest").addEventListener("click", async () => {
-  const m = $("#oqMsg"); m.className = "msg"; m.textContent = "Connecting…";
-  try { if ($("#oqId").value || $("#oqSecret").value) await saveCreds(); await api("/api/oqcam/test", {}); m.className = "msg ok"; m.textContent = "Connected"; }
-  catch (e) { m.className = "msg err"; m.textContent = e.message; }
-});
-
-/* ---------- milling day + pucks */
-function shiftDay(n) {
-  const d = new Date($("#mill_date").value + "T12:00:00"); d.setDate(d.getDate() + n);
-  $("#mill_date").value = d.toISOString().slice(0, 10); clearPucks();
-}
-$("#dayPrev").addEventListener("click", () => shiftDay(-1));
-$("#dayNext").addEventListener("click", () => shiftDay(1));
-$("#mill_date").addEventListener("change", clearPucks);
-function clearPucks() { S.pucks = null; S.selected.clear(); $("#pucks").innerHTML = ""; $("#puckHint").textContent = "All pucks approved on this day will be used. Load the pucks to leave some out."; }
-$("#loadPucks").addEventListener("click", async () => {
-  const b = $("#loadPucks"); b.disabled = true; b.textContent = "Loading…";
-  try {
-    const r = await api("/api/pucks", {date: $("#mill_date").value});
-    S.pucks = r.pucks; S.selected = new Set(r.pucks.map(p => p.id));
-    renderPucks();
-    $("#puckHint").textContent = r.pucks.length
-      ? `${r.pucks.length} pucks approved on this day.` + (r.newer ? " Pucks approved later are not listed; add one below if it was milled this day." : "")
-      : "No pucks were approved on this day. Pick another day or add pucks below.";
-  } catch (e) { toast(e.message); } finally { b.disabled = false; b.textContent = "Load pucks"; }
-});
-function renderPucks() {
-  const rows = (S.pucks || []).map(p => `<label class="puck"><span class="check" style="padding:0"><input type="checkbox" data-puck="${esc(p.id)}" ${S.selected.has(p.id) ? "checked" : ""}><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="#d4b57c" stroke-width="1.8"/></svg></span></span>
-      <span class="id">${esc(p.id)}</span><span class="meta">${esc(p.time)}, ${p.parts} ${p.parts === 1 ? "part" : "parts"}</span><span class="sh">${esc(p.shades.join(" "))}</span></label>`);
-  for (const id of S.added) rows.push(`<label class="puck"><span></span><span class="id">${esc(id)}</span><span class="meta">added</span><button class="btn sm" type="button" data-unadd="${esc(id)}">Remove</button></label>`);
-  $("#pucks").innerHTML = rows.join("");
-}
-$("#pucks").addEventListener("change", e => { const id = e.target.dataset.puck; if (!id) return; e.target.checked ? S.selected.add(id) : S.selected.delete(id); });
-$("#pucks").addEventListener("click", e => { const id = e.target.dataset.unadd; if (id) { e.preventDefault(); S.added = S.added.filter(x => x !== id); renderPucks(); } });
-function addPuck() {
-  const v = $("#addPuck").value.trim(); if (!v) return;
-  const m = v.match(/N-\d{3}-\d{4}/) || v.match(/urn:oqcam:[^\s"'/?#&]+/);
-  if (!m) return toast("That doesn't look like a puck ID. Use the form N-001-5460.");
-  if (!S.added.includes(m[0])) S.added.push(m[0]);
-  $("#addPuck").value = ""; renderPucks();
-}
-$("#addPuckBtn").addEventListener("click", addPuck);
-$("#addPuck").addEventListener("keydown", e => { if (e.key === "Enter") addPuck(); });
-
 /* ---------- run */
 $("#runBtn").addEventListener("click", async () => {
   const st = $("#stage"); st.className = ""; st.textContent = "Starting…";
   try {
-    await api("/api/run", {settings: {...S.settings, mill_date: $("#mill_date").value},
-      selected: S.pucks ? [...S.selected] : null, added: S.added});
+    await api("/api/run", {settings: S.settings});
     S.logLen = 0; $("#log").textContent = ""; $("#notes").innerHTML = ""; $("#noteCount").textContent = "";
     $("#prog").classList.add("show"); $("#runBtn").textContent = "Matching…";
     S.polling = setInterval(poll, 400); refreshUI();
@@ -614,7 +521,7 @@ async function poll() {
   if (j.notes.length) $("#activity").classList.add("open");
   if (j.state === "error") { $("#stage").className = "err"; $("#stage").textContent = j.error; $("#activity").classList.add("open"); refreshUI(); return; }
   S.result = await api("/api/result");
-  S.sel = null; S.filter = "all";
+  S.sel = null; S.filter = "all"; S.find = null; $("#findCase").value = ""; $("#findMsg").textContent = ""; $("#findClear").hidden = true;
   const img = $("#photoImg");
   img.onload = () => { fit(false); };
   img.src = `/api/image?t=${encodeURIComponent(TOKEN)}&v=${j.version}`;
@@ -681,13 +588,14 @@ window.addEventListener("resize", () => S.result && fit(false));
 function renderOverlay() {
   const svg = $("#overlay"), parts = [];
   for (const c of S.result.crowns) {
-    const s = statusOf(c), sel = S.sel === c.det, vis = inFilter(c);
+    const s = statusOf(c), sel = S.sel === c.det, found = !!S.find && c.case === S.find;
+    const vis = inFilter(c) && (!S.find || found);
     const pts = c.poly.map(p => p.join(",")).join(" ");
-    parts.push(`<polygon class="halo${sel ? " sel" : ""}${vis ? "" : " dim"}" points="${pts}"/>`);
-    parts.push(`<polygon class="crown ${s}${sel ? " sel" : ""}${vis ? "" : " dim"}" data-det="${c.det}" points="${pts}"/>`);
+    parts.push(`<polygon class="halo${sel ? " sel" : ""}${found ? " found" : ""}${vis ? "" : " dim"}" points="${pts}"/>`);
+    parts.push(`<polygon class="crown ${s}${sel ? " sel" : ""}${found ? " found" : ""}${vis ? "" : " dim"}" data-det="${c.det}" points="${pts}"/>`);
     const label = c.case || (s === "review" && S.result.mode === "shade" ? c.shade : "?");
     const [x, y, w, h] = c.bbox;
-    parts.push(`<text class="tag ${s}${sel ? " sel" : ""}" x="${(x + w / 2).toFixed(1)}" y="${(y + h + 4).toFixed(1)}" text-anchor="middle" dominant-baseline="hanging">${esc(label)}</text>`);
+    parts.push(`<text class="tag ${s}${sel || found ? " sel" : ""}${vis ? "" : " dim"}" x="${(x + w / 2).toFixed(1)}" y="${(y + h + 4).toFixed(1)}" text-anchor="middle" dominant-baseline="hanging">${esc(label)}</text>`);
   }
   svg.innerHTML = parts.join("");
   applyView(false);
@@ -729,6 +637,7 @@ function renderDetail() {
   const kv = c.case ? `<dl class="kv"><dt>Case</dt><dd class="big">${esc(c.case)}</dd><dt>Shade</dt><dd>${esc(c.shade)}</dd>
       <dt>File</dt><dd>${esc(c.file)}</dd>${c.nest_id ? `<dt>Puck</dt><dd>${esc(c.nest_id)}</dd><dt>Part</dt><dd>${esc(c.part_id)}</dd>` : ""}
       <dt>Outline fit</dt><dd>${Math.round(c.iou * 100)}%</dd>${c.decision ? "" : `<dt>Lead</dt><dd>${c.margin > 0.005 ? Math.round(c.margin * 100) + " points over the next case" : "No clear lead over another case"}</dd>`}
+      ${sameCase(c)}
       ${c.looks_like ? `<dt>Colour</dt><dd>Reads as ${esc(c.looks_like)}${c.looks_like === c.shade ? ", matches the puck" : ""}</dd>` : ""}</dl>`
     : (S.result.mode === "shade" && s === "review" ? `<dl class="kv"><dt>Shade</dt><dd class="big">${esc(c.shade)}</dd><dt>Colour gap</dt><dd>${c.margin} ΔE</dd></dl>` : "");
   const alts = [...(c.alts || [])].sort((a, b) => (b.cand === c.cand) - (a.cand === c.cand));
@@ -741,6 +650,10 @@ function renderDetail() {
     <div class="actions">${suggest !== null && c.decision !== "confirmed" ? `<button class="btn solid" type="button" data-use="${suggest}">Accept suggestion</button>` : ""}
       ${c.decision !== "none" ? `<button class="btn" type="button" data-none="1">No match</button>` : ""}</div>
     <p class="keys"><kbd>Enter</kbd> accepts the suggestion, <kbd>N</kbd> marks no match, <kbd>↑</kbd> <kbd>↓</kbd> move between crowns.</p>`;
+}
+function sameCase(c) {
+  const same = S.result.crowns.filter(x => x.case && x.case === c.case);
+  return same.length > 1 ? `<dt>Same case</dt><dd>${same.length} crowns on this mat: ${same.map(x => "#" + x.det).join(", ")}</dd>` : "";
 }
 function suggestion(c) {
   if (c.cand !== null && c.cand !== undefined) return c.cand;
@@ -760,6 +673,9 @@ async function decide(det, cand) {
   } catch (e) { toast(e.message); }
 }
 document.addEventListener("keydown", e => {
+  if (/^[0-9]$/.test(e.key) && !e.target.matches("input, textarea") && !$("dialog[open]") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const f = $("#findCase"); f.value = ""; f.focus(); return;
+  }
   if (!S.result || e.target.matches("input, textarea") || $("dialog[open]")) return;
   const list = S.result.crowns.filter(inFilter), i = list.findIndex(c => c.det === S.sel);
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -768,8 +684,42 @@ document.addEventListener("keydown", e => {
     const c = crown(S.sel), sg = suggestion(c); if (sg !== null && c.decision !== "confirmed") { e.preventDefault(); decide(S.sel, sg); }
   } else if ((e.key === "n" || e.key === "N") && S.sel !== null) decide(S.sel, null);
   else if (e.key === "f" || e.key === "F") fit();
-  else if (e.key === "Escape") { S.sel = null; refreshUI(); }
+  else if (e.key === "Escape") { if (S.find) clearFind(); else { S.sel = null; refreshUI(); } }
 });
+
+/* ---------- find a case (type it, or scan the case barcode with a USB scanner) */
+function focusBox(x0, y0, x1, y1) {
+  const vw = viewer.clientWidth, vh = viewer.clientHeight, w = Math.max(x1 - x0, 1), h = Math.max(y1 - y0, 1);
+  const k = Math.min(vw / (w * 2.2 + 120), vh / (h * 2.2 + 120), 6);
+  S.view = {k, x: vw / 2 - (x0 + w / 2) * k, y: vh / 2 - (y0 + h / 2) * k}; applyView(true);
+}
+function findCase(text) {
+  const msg = $("#findMsg"); msg.className = "hint";
+  if (!S.result) { msg.textContent = "Run a match first, then look up a case."; return; }
+  const m = String(text).match(/\d{7}/);
+  if (!m) { msg.textContent = "Case numbers have 7 digits."; return; }
+  S.find = m[0]; $("#findClear").hidden = false;
+  const hits = S.result.crowns.filter(c => c.case === S.find);
+  if (!hits.length) { msg.textContent = `Case ${S.find} isn't matched to any crown on this mat.`; S.sel = null; refreshUI(); return; }
+  const pending = hits.filter(c => statusOf(c) === "review").length;
+  msg.className = "hint hit";
+  msg.textContent = `Case ${S.find}: ${hits.length === 1 ? "1 crown" : hits.length + " crowns"}, ${hits.map(c => "#" + c.det).join(", ")}` +
+    (pending ? (hits.length === 1 ? ". It still needs review." : pending === hits.length ? ". They still need review." :
+      (pending === 1 ? ". One of them still needs review." : `. ${pending} of them still need review.`)) : ".");
+  S.sel = hits[0].det; refreshUI();
+  const xs = hits.flatMap(c => [c.bbox[0], c.bbox[0] + c.bbox[2]]), ys = hits.flatMap(c => [c.bbox[1], c.bbox[1] + c.bbox[3]]);
+  focusBox(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
+}
+function clearFind() { S.find = null; $("#findCase").value = ""; $("#findMsg").textContent = ""; $("#findClear").hidden = true; refreshUI(); if (S.result) fit(); }
+let findTimer;
+$("#findCase").addEventListener("keydown", e => {
+  if (e.key === "Enter") { e.preventDefault(); clearTimeout(findTimer); findCase(e.target.value); e.target.select(); }
+  else if (e.key === "Escape") clearFind();
+});
+$("#findCase").addEventListener("input", e => {  // typed by hand: look up once 7 digits are in
+  clearTimeout(findTimer); if (/\d{7}/.test(e.target.value)) findTimer = setTimeout(() => findCase(e.target.value), 350);
+});
+$("#findClear").addEventListener("click", clearFind);
 
 /* ---------- save + open */
 $("#exportBtn").addEventListener("click", async () => {
@@ -778,6 +728,13 @@ $("#exportBtn").addEventListener("click", async () => {
   catch (e) { toast(e.message); }
 });
 $("#openBtn").addEventListener("click", () => api("/api/open", {path: S.result.run_dir}).catch(e => toast(e.message)));
+$("#markersBtn").addEventListener("click", async () => {
+  try { const st = S.settings;
+    const r = await api("/api/markers", {out_dir: st.out_dir, marker: st.marker, margin: st.margin});
+    toast(r.opened ? "Markers opened. Print at 100% (Actual size), then check the 100 mm bar with a ruler." : `Markers saved to ${r.path}.`,
+          "Open folder", () => api("/api/open", {path: r.path.replace(/[\\/][^\\/]*$/, "")})); }
+  catch (e) { toast(e.message); }
+});
 $("#actHead").addEventListener("click", () => $("#activity").classList.toggle("open"));
 
 /* ---------- drop a photo on the viewer */
@@ -800,7 +757,7 @@ function toast(text, btnText, onBtn) {
   $("#toast").classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => $("#toast").classList.remove("show"), 6000);
 }
 
-loadSettings().catch(e => toast(e.message)); refreshConn();
+loadSettings().catch(e => toast(e.message));
 </script>
 </body>
 </html>

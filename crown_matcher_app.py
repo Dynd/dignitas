@@ -56,7 +56,7 @@ import time
 import traceback
 import urllib.parse
 import webbrowser
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -69,24 +69,27 @@ RES_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))  # bundled files (the interfac
 if not FROZEN:
     sys.path.insert(0, str(APP_DIR))
 import crown_matcher as cm  # noqa: E402
-import oqcam_batch as ob  # noqa: E402
+import oqcam_reports as orp  # noqa: E402
 
 DATA_DIR = Path(os.environ.get("APPDATA") or Path.home()) / ("CrownMatcher" if os.name == "nt" else ".crown_matcher")
 CACHE_DIR = DATA_DIR / "silhouette_cache"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 SHADE_FILE = DATA_DIR / "shade_refs.json"
-CRED_FILE = DATA_DIR / "oqcam_config.json"
+REPORT_CACHE = DATA_DIR / "report_cache.json"
 RUNNING_FILE = DATA_DIR / "running.json"
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 TOKEN = secrets.token_urlsafe(24)  # every API call must carry this; blocks other web pages
 DISPLAY_MAX = 2200                 # longest side of the image sent to the viewer
 
+DEFAULT_STL_DIR = r"Z:\Core Files Alpha\Nest"
+DEFAULT_REPORTS_DIR = r"Z:\Core Files Alpha\OQCAM REPORTS"
+
 DEFAULTS = {
-    "photo": "", "stl_dir": ob.DEFAULT_STL_ROOT, "stl_dir2": "",
+    "photo": "", "stl_dir": DEFAULT_STL_DIR, "stl_dir2": "", "reports_dir": DEFAULT_REPORTS_DIR, "report_days": 3,
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
-    "use_shape": True, "use_shade": True, "use_oqcam": True, "sensitivity": 50,
+    "use_shape": True, "use_shade": True, "use_reports": True, "sensitivity": 50,
     "background": "plain", "scale_mode": "mat", "px_per_mm": 8.0,
-    "mat_w": 420.0, "mat_h": 594.0, "marker": 30.0, "margin": 12.0,
+    "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
 }
 
 
@@ -108,20 +111,6 @@ def thresholds(sensitivity):
     s = min(max(float(sensitivity), 0.0), 100.0)
     lerp = lambda a, b, c: (a + (b - a) * s / 50) if s <= 50 else (b + (c - b) * (s - 50) / 50)
     return round(lerp(0.90, 0.80, 0.70), 3), round(lerp(0.10, 0.04, 0.01), 3)
-
-
-def credentials():
-    cfg = load_json(CRED_FILE, {}) or load_json(APP_DIR / "oqcam_config.json", {})
-    return (os.environ.get("OQCAM_BASE_URL") or cfg.get("base_url") or ob.DEFAULT_BASE,
-            os.environ.get("OQCAM_CLIENT_ID") or cfg.get("client_id") or "",
-            os.environ.get("OQCAM_CLIENT_SECRET") or cfg.get("client_secret") or "")
-
-
-def oqcam_client():
-    base, cid, sec = credentials()
-    if not (cid and sec):
-        raise RuntimeError("Oqcam isn't set up. Add the API client ID and secret under Oqcam settings.")
-    return ob.OqcamClient(base, cid, sec)
 
 
 def resolve_photo(text):
@@ -229,7 +218,7 @@ class _ThreadRouter(io.TextIOBase):
 
 
 class _LogWriter(io.TextIOBase):
-    """Collects print() output from the matcher and the Oqcam module into the activity log."""
+    """Collects print() output from the matcher and the report reader into the activity log."""
 
     def __init__(self, job):
         self.job, self.buf = job, ""
@@ -243,27 +232,27 @@ class _LogWriter(io.TextIOBase):
         return len(s)
 
 
-def run_job(cfg, selected, added):
+def run_job(cfg):
     job = JOB
     if not isinstance(sys.stdout, _ThreadRouter):
         sys.stdout = _ThreadRouter(sys.stdout)
     sys.stdout.routes[threading.get_ident()] = _LogWriter(job)
     try:
-        _run(job, cfg, selected, added)
+        _run(job, cfg)
         job.state = "done"
         job.say(stage="Done", progress=1.0)
     except Exception as e:  # report every failure in the interface, in plain words
-        job.error = str(e) if isinstance(e, (RuntimeError, ob.OqcamError)) else f"{type(e).__name__}: {e}"
+        job.error = str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"
         job.say(line="ERROR " + job.error)
-        if not isinstance(e, (RuntimeError, ob.OqcamError)):
+        if not isinstance(e, RuntimeError):
             job.say(line=traceback.format_exc().strip().splitlines()[-1])
         job.state = "error"
     finally:
         sys.stdout.routes.pop(threading.get_ident(), None)
 
 
-def _run(job, cfg, selected, added):
-    use_shape, use_shade, use_oqcam = cfg["use_shape"], cfg["use_shade"], cfg["use_oqcam"]
+def _run(job, cfg):
+    use_shape, use_shade, use_reports = cfg["use_shape"], cfg["use_shade"], cfg["use_reports"]
     if not (use_shape or use_shade):
         raise RuntimeError("Turn on STL shape or Shade - at least one is needed to identify crowns.")
     photo = resolve_photo(cfg["photo"])
@@ -278,26 +267,34 @@ def _run(job, cfg, selected, added):
             raise RuntimeError(f"STL folder not found: {r}")
 
     # 1. candidate list
-    progress_lib = lambda k, n: job.say(stage=f"Preparing STL outlines {k + 1} of {n}", progress=0.15 + 0.45 * k / max(n, 1))
-    if use_oqcam:
-        job.say(stage="Reading Oqcam", progress=0.03)
-        client = oqcam_client()
-        day = date.fromisoformat(cfg["mill_date"])
-        found, _ = ob.nests_for_date(client, day)
-        nests = {n["id"]: n for n in found}
-        if selected is not None:
-            nests = {k: v for k, v in nests.items() if k in set(selected)}
-        if added:
-            extra, missing = ob.resolve_nests(client, added)
-            nests.update(extra)
-            for m in missing:
-                job.say(line=f"Puck {m} was not found in Oqcam")
+    progress_lib = lambda k, n: job.say(stage=f"Preparing STL outlines {k + 1} of {n}", progress=0.2 + 0.4 * k / max(n, 1))
+    if use_reports:
+        rdir = str(cfg.get("reports_dir") or "").strip().strip('"')
+        if not rdir or not Path(rdir).is_dir():
+            raise RuntimeError(f"Oqcam reports folder not found: {rdir or '(not set)'}")
+        days = int(float(cfg.get("report_days") or 0))
+        job.say(stage="Reading Oqcam reports", progress=0.02)
+        nests = orp.scan_reports(rdir, days, REPORT_CACHE, log=lambda m: job.say(line=m),
+                                 progress=lambda k, n: job.say(stage=f"Reading Oqcam reports {k + 1} of {n}",
+                                                               progress=0.02 + 0.13 * k / max(n, 1)))
         if not nests:
-            raise RuntimeError(f"No pucks selected for {day}. Load pucks, or pick another milling day.")
-        job.say(stage=f"Collecting STL files for {len(nests)} pucks", progress=0.08)
-        batch = ob.build_batch(client, nests, roots, run_dir / "batch")
-        job.notes = [f"{r['nest_id']}  {r['filename']}: {r['notes']}" for r in batch if r["notes"]]
-        lib = cm.build_library(run_dir / "batch", cache_dir=CACHE_DIR, progress=progress_lib)
+            span = f"from the last {days} days " if days else ""
+            raise RuntimeError(f"No Oqcam reports {span}were found in {rdir}. "
+                               "Check the folder, or raise 'Reports from the last' under Advanced.")
+        job.say(stage="Finding the STL files for the report parts", progress=0.16)
+        entries, report_rows = orp.build_entries(nests, roots, log=lambda m: job.say(line=m))
+        batch_dir = run_dir / "batch"
+        batch_dir.mkdir(exist_ok=True)
+        (batch_dir / "batch.json").write_text(json.dumps(entries, indent=1))
+        with open(batch_dir / "report_parts.csv", "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(report_rows[0].keys()) if report_rows else ["part_id"])
+            w.writeheader()
+            w.writerows(report_rows)
+        job.notes = [f"{r['nest_id']}  {r['filename']}: {r['notes']}" for r in report_rows if r["notes"]]
+        if not entries:
+            raise RuntimeError("None of the parts in the reports have an STL file in the STL folders. "
+                               "Check the STL folder, or add the folder the files were moved to.")
+        lib = cm.build_library(batch_dir, cache_dir=CACHE_DIR, progress=progress_lib)
     else:
         lib = []
         for r in roots:
@@ -457,19 +454,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "forbidden"})
             html = (RES_DIR / "crown_matcher_ui.html").read_text(encoding="utf-8").replace("__CM_TOKEN__", TOKEN)
             return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+        if u.path.startswith("/fonts/"):  # bundled interface font (no token needed, nothing private)
+            f = RES_DIR / "fonts" / Path(u.path).name
+            if f.suffix in (".ttf", ".woff2") and f.is_file():
+                return self._send(200, f.read_bytes(), "font/ttf" if f.suffix == ".ttf" else "font/woff2")
+            return self._send(404, {"error": "not found"})
         if u.path == "/ping":  # lets a second launch find this window instead of starting another
             return self._send(200, {"app": "crown-matcher", "version": VERSION})
         if not self._ok_origin(q):
             return self._send(403, {"error": "forbidden"})
         try:
             if u.path == "/api/settings":
-                s = dict(DEFAULTS, **load_json(SETTINGS_FILE, {}))
-                s["mill_date"] = str(date.today() - timedelta(days=1))
+                s = dict(DEFAULTS, **{k: v for k, v in load_json(SETTINGS_FILE, {}).items() if k in DEFAULTS})
                 return self._send(200, s)
-            if u.path == "/api/oqcam/status":
-                base, cid, sec = credentials()
-                return self._send(200, {"configured": bool(cid and sec), "base_url": base,
-                                        "client_id": (cid[:4] + "…" + cid[-2:]) if len(cid) > 8 else cid})
             if u.path == "/api/job":
                 since = int(q.get("since", 0))
                 with JOB.lock:
@@ -505,42 +502,29 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/browse":
                 p = native_pick(body.get("kind", "folder"), body.get("initial", ""))
                 return self._send(200, {"available": p is not None, "path": p or ""})
-            if u.path == "/api/oqcam/credentials":
-                cur = load_json(CRED_FILE, {})
-                cur["base_url"] = body.get("base_url") or cur.get("base_url") or ob.DEFAULT_BASE
-                if body.get("client_id"):
-                    cur["client_id"] = body["client_id"].strip()
-                if body.get("client_secret"):
-                    cur["client_secret"] = body["client_secret"]
-                save_json(CRED_FILE, cur)
-                return self._send(200, {"saved": True})
-            if u.path == "/api/oqcam/test":
-                c = oqcam_client()
-                c.token()
-                c.get("nests", limit=1, approval_status="approved")
-                return self._send(200, {"ok": True})
-            if u.path == "/api/pucks":
-                day = date.fromisoformat(body["date"])
-                found, newer = ob.nests_for_date(oqcam_client(), day)
-                pucks = []
-                for n in sorted(found, key=lambda n: n.get("updated", "")):
-                    t = ob.parse_ts(n.get("updated"))
-                    pucks.append({"id": n.get("id"), "time": f"{t.astimezone():%H:%M}" if t else "",
-                                  "parts": len(n.get("parts") or []), "shades": n.get("preferred_stock_shades") or []})
-                return self._send(200, {"pucks": pucks, "newer": newer})
             if u.path == "/api/run":
                 if JOB.state == "running":
                     return self._send(409, {"error": "A match is already running."})
                 cfg = dict(DEFAULTS, **body.get("settings", {}))
                 JOB.reset()
                 JOB.state = "running"
-                threading.Thread(target=run_job, args=(cfg, body.get("selected"), body.get("added") or []),
-                                 daemon=True).start()
+                threading.Thread(target=run_job, args=(cfg,), daemon=True).start()
                 return self._send(200, {"started": True})
             if u.path == "/api/review":
                 return self._send(200, apply_decision(int(body["det"]), body.get("cand")))
             if u.path == "/api/export":
                 return self._send(200, export(float(body["ok_iou"]), float(body["ok_margin"])))
+            if u.path == "/api/markers":  # Letter sheet of the four markers, opened ready to print
+                dest = Path(str(body.get("out_dir") or DEFAULTS["out_dir"]).strip().strip('"'))
+                dest.mkdir(parents=True, exist_ok=True)
+                pdf = dest / "Crown Matcher markers.pdf"
+                cm.marker_sheet_pdf(pdf, float(body.get("marker") or 30), board_inset=float(body.get("margin") or 12))
+                opened = True
+                try:
+                    open_in_explorer(pdf)
+                except OSError:
+                    opened = False
+                return self._send(200, {"path": str(pdf), "opened": opened})
             if u.path == "/api/open":
                 open_in_explorer(body["path"])
                 return self._send(200, {"opened": True})

@@ -1,4 +1,5 @@
 numpy
 scipy
 opencv-python-headless>=4.7
+pypdf
 pyinstaller>=6.0

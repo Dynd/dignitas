@@ -235,9 +235,9 @@ def _silhouettes(path, cache_dir):
 
 
 def build_library(stl_dir, cache_dir=None, recursive=False, progress=None):
-    """Candidates for one oven run. If stl_dir holds a batch.json written by
-    oqcam_batch.py, it drives the list (one candidate per milled part, shade taken
-    from the puck it was milled from); otherwise every *.stl in the folder is used."""
+    """Candidates for one oven run. If stl_dir holds a batch.json (written by the app from
+    the Oqcam nesting reports), it drives the list: one candidate per milled part, shade taken
+    from the puck it was milled from, STL paths may be absolute. Otherwise every *.stl is used."""
     stl_dir = Path(stl_dir)
     cache_dir = Path(cache_dir or stl_dir / ".silhouette_cache")
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -295,12 +295,13 @@ def rectify(img, mat_w, mat_h, marker, margin, ppm=PPM):
             dst.append(ref[int(i)] * ppm)
     if len(src) < 2:
         raise RuntimeError(f"Need at least 2 of markers 0-3, found {sorted(ids.ravel().tolist())}")
-    H, _ = cv2.findHomography(np.concatenate(src), np.concatenate(dst), cv2.RANSAC, 3.0)
+    # RANSAC only to drop a marker that is clearly wrong (1.5 mm); then all good corners are fitted
+    H, _ = cv2.findHomography(np.concatenate(src), np.concatenate(dst), cv2.RANSAC, 1.5 * ppm)
     out = cv2.warpPerspective(img, H, (int(mat_w * ppm), int(mat_h * ppm)))
     keepout = np.zeros(out.shape[:2], np.uint8)  # blank out marker areas
     for r in ref.values():
-        x0, y0 = ((r[0] - 4) * ppm).astype(int)
-        x1, y1 = ((r[2] + 4) * ppm).astype(int)
+        x0, y0 = ((r[0] - QUIET_MM - 2) * ppm).astype(int)
+        x1, y1 = ((r[2] + QUIET_MM + 2) * ppm).astype(int)
         keepout[max(y0, 0):y1, max(x0, 0):x1] = 255
     return out, keepout
 
@@ -529,18 +530,115 @@ def write_csv(rows, path):
         w.writerows(rows)
 
 
+MAT_W, MAT_H = 457.2, 609.6   # default mat: 18 x 24 in poster, a standard US print-shop size
+QUIET_MM = 4.0                 # white border around each marker
+
+
+def _pdf(path, w_mm, h_mm, content):
+    """Write a one-page vector PDF. `content` draws in millimetres with the origin at the
+    top-left (y down). Vector output prints at exact size when printed at 100% / Actual size."""
+    k = 72 / 25.4
+    stream = f"{k:.5f} 0 0 {-k:.5f} 0 {h_mm * k:.3f} cm\n{content}".encode("cp1252")
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_mm * k:.3f} {h_mm * k:.3f}] "
+             f"/Resources << /Font << /F1 4 0 R /F2 6 0 R >> >> /Contents 5 0 R >>").encode(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"]
+    out, offsets = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"), []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    Path(path).write_bytes(bytes(out))
+
+
+def _txt(x, y, pt, text, bold=False, gray=0.0):
+    """Text with its baseline at (x, y) mm; size in points (the page is drawn in mm)."""
+    t = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    return f"BT /{'F2' if bold else 'F1'} {pt * 25.4 / 72:.3f} Tf {gray:.2f} g 1 0 0 -1 {x:.2f} {y:.2f} Tm ({t}) Tj ET\n"
+
+
+def _marker_ops(i, x, y, size, quiet=QUIET_MM):
+    """Marker i with its top-left corner at (x, y) mm: white border, black square, white cells."""
+    bits = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(ARUCO_DICT), i, 6)  # 1 px per cell
+    c = size / 6
+    ops = [f"1 g {x - quiet:.3f} {y - quiet:.3f} {size + 2 * quiet:.3f} {size + 2 * quiet:.3f} re f",
+           f"0 g {x:.3f} {y:.3f} {size:.3f} {size:.3f} re f", "1 g"]
+    for r in range(6):
+        for col in range(6):
+            if bits[r, col] > 127:
+                ops.append(f"{x + col * c:.3f} {y + r * c:.3f} {c:.3f} {c:.3f} re f")
+    return "\n".join(ops) + "\n"
+
+
+def mat_pdf(path, mat_w=MAT_W, mat_h=MAT_H, marker=30.0, margin=12.0):
+    """Full sorting mat to print at a print shop: matte black field, markers 0-3 in the corners."""
+    ops = [f"0.08 g 0 0 {mat_w:.3f} {mat_h:.3f} re f\n"]  # rich black prints flatter than 100% K on matte stock
+    for i, r in mat_marker_corners_mm(mat_w, mat_h, marker, margin).items():
+        ops.append(_marker_ops(i, float(r[0][0]), float(r[0][1]), marker))
+    note = (f"Crown Matcher sorting mat  {mat_w:g} x {mat_h:g} mm.  Print at 100% (Actual size) on matte paper.  "
+            f"Each marker must measure exactly {marker:g} mm.")
+    ops.append(_txt(margin + marker + QUIET_MM + 6, margin + 5, 7.5, note, gray=0.28))
+    _pdf(path, mat_w, mat_h, "".join(ops))
+
+
+def marker_sheet_pdf(path, marker=30.0, page_w=215.9, page_h=279.4, board_inset=12.0):
+    """The four markers on one Letter page, to cut out and stick on your own matte black board."""
+    q, inset = QUIET_MM, 22.0
+    spots = {0: (inset, 48), 1: (page_w - inset - marker, 48),
+             2: (page_w - inset - marker, page_h - inset - marker - 8), 3: (inset, page_h - inset - marker - 8)}
+    names = {0: "Top left", 1: "Top right", 2: "Bottom right", 3: "Bottom left"}
+    ops = [_txt(inset, 18, 13, "Crown Matcher markers", bold=True),
+           _txt(inset, 25, 8.5, "Print at 100% (Actual size), not Fit to page. Check the bar below measures 100 mm.")]
+    bx, by = (page_w - 100) / 2, 34.0  # 100 mm scale bar with 10 mm ticks
+    ops.append(f"0 g {bx:.2f} {by:.2f} 100 0.5 re f\n")
+    for t in range(11):
+        h = 3.5 if t % 5 == 0 else 2
+        ops.append(f"{bx + t * 10 - 0.2:.2f} {by - h:.2f} 0.4 {h:.2f} re f\n")
+    ops.append(_txt(bx + 101.5, by + 1, 7, "100 mm"))
+    for i, (x, y) in spots.items():
+        ops.append(_marker_ops(i, x, y, marker))
+        # dashed cut line on the outer edge of the white border
+        ops.append(f"0.55 G 0.25 w [1.5 1.2] 0 d {x - q:.2f} {y - q:.2f} {marker + 2 * q:.2f} {marker + 2 * q:.2f} re S [] 0 d\n")
+        ops.append(_txt(x - q, y + marker + q + 5, 8, f"{names[i]}  (marker {i})", bold=True))
+    steps = [
+        "1.  Cut out each marker along the dashed line, keeping its white border. Don't cut into the black.",
+        "2.  Stick each one in the same corner of a matte black board, the same way up as on this sheet.",
+        f"3.  Place them so the outer edge of each black square is {board_inset:g} mm in from the board edges.",
+        "4.  Measure the board's width and height in mm.",
+        "5.  In Crown Matcher, open Advanced and enter the Board width and Board height,",
+        f"     Marker size = {marker:g}, Marker inset = {board_inset:g}.",
+        "Keep the markers flat and clean. A bent or scuffed marker may not be read.",
+    ]
+    ty = 112
+    for k, line in enumerate(steps):
+        ops.append(_txt(inset + 4, ty + k * 5.6 + (3 if k == len(steps) - 1 else 0), 9, line,
+                        gray=0.35 if k == len(steps) - 1 else 0.0))
+    _pdf(path, page_w, page_h, "".join(ops))
+
+
 def make_mat(path, mat_w, mat_h, marker, margin, dpi=200):
-    """Printable sorting mat: matte black field with ArUco markers 0-3 in the corners."""
+    """Printable sorting mat. A .pdf path gives an exact-size vector file (recommended);
+    any other extension gives a raster image at `dpi`."""
+    if str(path).lower().endswith(".pdf"):
+        mat_pdf(path, mat_w, mat_h, marker, margin)
+        print(f"wrote {path}: print at 100% (Actual size) on matte paper, {mat_w:g} x {mat_h:g} mm")
+        return
     ppm = dpi / 25.4
     img = np.full((int(mat_h * ppm), int(mat_w * ppm)), 25, np.uint8)
     d = cv2.aruco.getPredefinedDictionary(ARUCO_DICT)
     for i, r in mat_marker_corners_mm(mat_w, mat_h, marker, margin).items():
         x0, y0 = (r[0] * ppm).astype(int)
         s = int(marker * ppm)
-        q = int(4 * ppm)  # white quiet zone
+        q = int(QUIET_MM * ppm)
         img[y0 - q:y0 + s + q, x0 - q:x0 + s + q] = 255
         img[y0:y0 + s, x0:x0 + s] = cv2.aruco.generateImageMarker(d, i, s)
-    cv2.imwrite(str(path), img)
+    imwrite(path, img)
     print(f"wrote {path}: print at 100% scale on matte stock ({mat_w}x{mat_h} mm @ {dpi} dpi)")
 
 
@@ -550,8 +648,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("match", "make-mat"):
         p = sub.add_parser(name)
-        p.add_argument("--mat-w", type=float, default=420.0, help="mat width mm (default A2 portrait)")
-        p.add_argument("--mat-h", type=float, default=594.0)
+        p.add_argument("--mat-w", type=float, default=MAT_W, help="mat width mm (default 18 x 24 in poster)")
+        p.add_argument("--mat-h", type=float, default=MAT_H)
         p.add_argument("--marker", type=float, default=30.0, help="marker side mm")
         p.add_argument("--margin", type=float, default=12.0, help="marker distance from mat edge mm")
     m = sub.choices["match"]
@@ -564,7 +662,7 @@ def main():
                    help="background texture scale to suppress; 1.5 for a carbon-fibre board")
     m.add_argument("--ok-iou", type=float, default=0.80, help="min silhouette IoU to auto-accept")
     m.add_argument("--ok-margin", type=float, default=0.04, help="min lead over next-best case to auto-accept")
-    sub.choices["make-mat"].add_argument("--path", default="sorting_mat.png")
+    sub.choices["make-mat"].add_argument("--path", default="sorting_mat.pdf")
     a = ap.parse_args()
 
     if a.cmd == "make-mat":
