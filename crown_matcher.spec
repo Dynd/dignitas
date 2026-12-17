@@ -1,6 +1,7 @@
 # PyInstaller recipe for Crown Matcher.exe - used by "Build Crown Matcher.bat".
 # One-folder build: starts faster and trips antivirus less often than a single-file exe.
-# Bundles Tesseract OCR (for Oqcam's picture-only report PDFs) from TESSERACT_DIR.
+# Bundles Tesseract OCR from TESSERACT_DIR when present (only the experimental nesting-report
+# reader needs it; the program builds and runs without it).
 # -*- mode: python -*-
 import glob
 import os
@@ -17,12 +18,13 @@ if os.path.isfile(os.path.join(tess_dir, "tesseract.exe")):
     if os.path.isdir(os.path.join(tess_dir, "tessdata", "configs")):
         tess.append((os.path.join(tess_dir, "tessdata", "configs"), "tesseract/tessdata/configs"))
 else:
-    print("WARNING: Tesseract not found in", tess_dir, "- picture-only Oqcam reports will not be readable")
+    print("NOTE: Tesseract not found in", tess_dir, "- the experimental nesting-report reader will need it installed")
 
 a = Analysis(
     ["crown_matcher_app.py"],
     pathex=["."],
-    datas=[("crown_matcher_ui.html", "."), ("fonts/DMSans.ttf", "fonts"), ("fonts/OFL-DMSans.txt", "fonts")] + tess,
+    datas=[("crown_matcher_ui.html", "."), ("fonts/DMSans.ttf", "fonts"), ("fonts/OFL-DMSans.txt", "fonts"),
+           ("branding/catalis_logo_dark.png", "branding")] + tess,
     hiddenimports=["tkinter", "tkinter.filedialog", "pypdf"],
     excludes=["matplotlib", "pandas", "IPython", "PyQt5", "PyQt6", "PySide2", "PySide6",
               "notebook", "pytest", "sklearn", "skimage", "torch", "tensorflow"],

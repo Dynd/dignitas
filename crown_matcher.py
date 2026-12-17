@@ -25,6 +25,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import re
 import struct
 from dataclasses import dataclass, field
@@ -38,17 +39,22 @@ from scipy.spatial import ConvexHull
 PPM = 10.0  # working resolution, pixels per millimetre
 
 # ---------------------------------------------------------------- filenames
-FNAME_RE = re.compile(
-    r"^(?P<shade>[A-Za-z]{1,3}\d(?:\.\d)?)[\s_]+(?:(?P<unit>\d{1,2})[\s_]+)?(?P<case>\d{7})(?!\d)"
-)
+CASE_RE = re.compile(r"(?<!\d)(\d{7})(?!\d)")
 
 
 def parse_filename(name: str):
-    """'OM1 2 1927722.stl' -> ('OM1', '1927722', 2). Returns None if no match."""
-    m = FNAME_RE.match(Path(name).stem)
+    """Lab file names: the shade is everything before the first space, the case number is the
+    7-digit number, and a small number between them (if any) tells units of one case apart.
+    'OM1 2 1927722.stl' -> ('OM1', '1927722', 2). Returns None when there is no case number."""
+    stem = re.sub(r"\s+", " ", Path(name).stem.strip())
+    m = CASE_RE.search(stem)
     if not m:
         return None
-    return m.group("shade").upper(), m.group("case"), int(m.group("unit") or 1)
+    first = stem.split(" ", 1)[0]
+    shade = first.upper() if " " in stem and m.start() >= len(first) else ""
+    between = stem[len(first):m.start()].split() if shade else []
+    unit = int(between[0]) if len(between) == 1 and between[0].isdigit() and len(between[0]) <= 2 else 1
+    return shade, m.group(1), unit
 
 
 # ---------------------------------------------------------------- STL + geometry
@@ -88,7 +94,7 @@ def rot_a_to_b(a, b):
     return np.eye(3) + vx + vx @ vx / (1.0 + c)
 
 
-def stable_poses(tris, min_prob=0.03, max_poses=6):
+def stable_poses(tris, min_prob=0.02, max_poses=8):
     """Rotations (3x3) that put the part on a stable resting facet, with a rough
     probability (solid angle of the facet seen from the centre of mass)."""
     pts = np.unique(tris.reshape(-1, 3).round(4), axis=0)
@@ -219,7 +225,10 @@ class Candidate:
 
 
 def _silhouettes(path, cache_dir):
-    key = hashlib.sha1(Path(path).read_bytes()).hexdigest()[:16]
+    """Outlines of every resting pose, cached by file name, size and date. A moved file keeps all
+    three, so moving it between folders doesn't cost a re-read."""
+    st = Path(path).stat()
+    key = hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v2".encode()).hexdigest()[:16]
     cpath = cache_dir / f"{key}.npz"
     if cpath.exists():
         z = np.load(cpath, allow_pickle=True)
@@ -234,15 +243,52 @@ def _silhouettes(path, cache_dir):
     return masks, probs
 
 
-def build_library(stl_dir, cache_dir=None, recursive=False, progress=None):
-    """Candidates for one oven run. If stl_dir holds a batch.json (written by the app from
-    the Oqcam nesting reports), it drives the list: one candidate per milled part, shade taken
-    from the puck it was milled from, STL paths may be absolute. Otherwise every *.stl is used."""
+def list_stl_files(folder, day, days_back=1):
+    """STL files saved on `day` or the `days_back` days before it (by file date), found without
+    opening any file. Subfolders are searched, but a subfolder that hasn't changed since before
+    the window can't have received those files, so it isn't entered - this keeps a folder with
+    thousands of older STLs fast."""
+    import datetime as _dt
+    start = _dt.datetime.combine(day - _dt.timedelta(days=days_back), _dt.time.min).timestamp()
+    end = _dt.datetime.combine(day + _dt.timedelta(days=1), _dt.time.min).timestamp()
+    found, stack = [], [str(folder)]
+    while stack:
+        d = stack.pop()
+        try:
+            it = os.scandir(d)
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if e.stat(follow_symlinks=False).st_mtime >= start and not e.name.startswith((".", "$")):
+                            stack.append(e.path)
+                    elif e.name.lower().endswith(".stl"):
+                        if start <= e.stat(follow_symlinks=False).st_mtime < end:
+                            found.append(Path(e.path))
+                except OSError:
+                    continue
+    return sorted(found)
+
+
+def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files=None):
+    """Candidates for one oven run: `files` if given (the day window), else a batch.json in
+    stl_dir (one candidate per part listed in the nesting reports, shade taken from the puck,
+    STL paths may be absolute), else every *.stl in stl_dir."""
     stl_dir = Path(stl_dir)
     cache_dir = Path(cache_dir or stl_dir / ".silhouette_cache")
     cache_dir.mkdir(parents=True, exist_ok=True)
     manifest = stl_dir / "batch.json"
-    if manifest.exists():
+    if files is not None:
+        entries = []
+        for p in files:
+            meta = parse_filename(p.name)
+            if meta is None:
+                print(f"  ! skipping {p.name}: no 7-digit case number in the name")
+                continue
+            entries.append((p, p.name, *meta, "", ""))
+    elif manifest.exists():
         entries = []
         for r in json.loads(manifest.read_text()):
             if not r.get("stl") or not r.get("case"):

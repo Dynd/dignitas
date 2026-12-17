@@ -56,7 +56,7 @@ import time
 import traceback
 import urllib.parse
 import webbrowser
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -69,7 +69,7 @@ RES_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))  # bundled files (the interfac
 if not FROZEN:
     sys.path.insert(0, str(APP_DIR))
 import crown_matcher as cm  # noqa: E402
-import oqcam_reports as orp  # noqa: E402
+import nest_reports as nr  # noqa: E402
 
 DATA_DIR = Path(os.environ.get("APPDATA") or Path.home()) / ("CrownMatcher" if os.name == "nt" else ".crown_matcher")
 CACHE_DIR = DATA_DIR / "silhouette_cache"
@@ -81,13 +81,13 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 TOKEN = secrets.token_urlsafe(24)  # every API call must carry this; blocks other web pages
 DISPLAY_MAX = 2200                 # longest side of the image sent to the viewer
 
-DEFAULT_STL_DIR = r"Z:\Core Files Alpha\Nest"
-DEFAULT_REPORTS_DIR = r"Z:\Core Files Alpha\OQCAM REPORTS"
+DEFAULT_STL_DIR = r"Z:\Core Files Alpha\Milled Cases"
+SETTINGS_VERSION = 2
 
 DEFAULTS = {
-    "photo": "", "stl_dir": DEFAULT_STL_DIR, "stl_dir2": "", "reports_dir": DEFAULT_REPORTS_DIR, "report_days": 3,
+    "photo": "", "stl_dir": DEFAULT_STL_DIR, "reports_dir": "",
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
-    "use_shape": True, "use_shade": True, "use_reports": True, "sensitivity": 50,
+    "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "background": "plain", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
 }
@@ -104,6 +104,16 @@ def load_json(path, default):
 def save_json(path, obj):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(obj, indent=1))
+
+
+def load_settings():
+    saved = load_json(SETTINGS_FILE, {})
+    if saved.get("v") != SETTINGS_VERSION:  # earlier versions: drop values whose meaning changed
+        if saved.get("stl_dir") in (r"Z:\Core Files Alpha\Nest", ""):
+            saved.pop("stl_dir", None)
+        for k in ("use_shade", "use_reports", "reports_dir"):
+            saved.pop(k, None)
+    return dict(DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS})
 
 
 def thresholds(sensitivity):
@@ -252,37 +262,40 @@ def run_job(cfg):
 
 
 def _run(job, cfg):
-    use_shape, use_shade, use_reports = cfg["use_shape"], cfg["use_shade"], cfg["use_reports"]
-    if not (use_shape or use_shade):
-        raise RuntimeError("Turn on STL shape or Shade - at least one is needed to identify crowns.")
+    use_shade, use_reports = bool(cfg.get("use_shade")), bool(cfg.get("use_reports"))
     photo = resolve_photo(cfg["photo"])
     out_root = Path(cfg["out_dir"].strip().strip('"'))
     run_dir = out_root / datetime.now().strftime("%Y-%m-%d %H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
-    roots = [r.strip().strip('"') for r in (cfg["stl_dir"], cfg.get("stl_dir2", "")) if r and r.strip()]
-    if not roots:
-        raise RuntimeError("Choose the STL folder.")
-    for r in roots:
-        if not Path(r).is_dir():
-            raise RuntimeError(f"STL folder not found: {r}")
+    stl_dir = str(cfg.get("stl_dir") or "").strip().strip('"')
+    if not stl_dir or not Path(stl_dir).is_dir():
+        raise RuntimeError(f"STL folder not found: {stl_dir or '(not set)'}")
+    try:
+        day = date.fromisoformat(str(cfg.get("day")))
+    except ValueError:
+        raise RuntimeError("Choose a day.") from None
+    span = f"{(day - timedelta(days=1)):%b %d} and {day:%b %d}"
 
-    # 1. candidate list
+    # 1. candidate list: only STL files saved on the chosen day and the day before
+    job.say(stage=f"Looking for STL files from {span}", progress=0.03)
+    files = cm.list_stl_files(stl_dir, day)
+    job.say(line=f"{len(files)} STL files from {span} in {stl_dir}")
+    if not files:
+        raise RuntimeError(f"No STL files from {span} were found in {stl_dir}. Check the day and the folder.")
     progress_lib = lambda k, n: job.say(stage=f"Preparing STL outlines {k + 1} of {n}", progress=0.2 + 0.4 * k / max(n, 1))
-    if use_reports:
+    if use_reports:  # experimental: keep only parts listed in the nesting reports
         rdir = str(cfg.get("reports_dir") or "").strip().strip('"')
         if not rdir or not Path(rdir).is_dir():
-            raise RuntimeError(f"Oqcam reports folder not found: {rdir or '(not set)'}")
-        days = int(float(cfg.get("report_days") or 0))
-        job.say(stage="Reading Oqcam reports", progress=0.02)
-        nests = orp.scan_reports(rdir, days, REPORT_CACHE, log=lambda m: job.say(line=m),
-                                 progress=lambda k, n: job.say(stage=f"Reading Oqcam reports {k + 1} of {n}",
-                                                               progress=0.02 + 0.13 * k / max(n, 1)))
+            raise RuntimeError(f"Nesting reports folder not found: {rdir or '(not set)'}. "
+                               "Set it under Advanced, or turn off Nesting reports.")
+        job.say(stage="Reading nesting reports", progress=0.06)
+        nests = nr.scan_reports(rdir, day, REPORT_CACHE, log=lambda m: job.say(line=m),
+                                progress=lambda k, n: job.say(stage=f"Reading nesting reports {k + 1} of {n}",
+                                                              progress=0.06 + 0.1 * k / max(n, 1)))
         if not nests:
-            span = f"from the last {days} days " if days else ""
-            raise RuntimeError(f"No Oqcam reports {span}were found in {rdir}. "
-                               "Check the folder, or raise 'Reports from the last' under Advanced.")
-        job.say(stage="Finding the STL files for the report parts", progress=0.16)
-        entries, report_rows = orp.build_entries(nests, roots, log=lambda m: job.say(line=m))
+            raise RuntimeError(f"No nesting reports from {span} were found in {rdir}.")
+        job.say(stage="Matching report parts to STL files", progress=0.17)
+        entries, report_rows = nr.build_entries(nests, files, log=lambda m: job.say(line=m))
         batch_dir = run_dir / "batch"
         batch_dir.mkdir(exist_ok=True)
         (batch_dir / "batch.json").write_text(json.dumps(entries, indent=1))
@@ -292,17 +305,14 @@ def _run(job, cfg):
             w.writerows(report_rows)
         job.notes = [f"{r['nest_id']}  {r['filename']}: {r['notes']}" for r in report_rows if r["notes"]]
         if not entries:
-            raise RuntimeError("None of the parts in the reports have an STL file in the STL folders. "
-                               "Check the STL folder, or add the folder the files were moved to.")
+            raise RuntimeError(f"None of the parts in the reports match an STL file from {span}.")
         lib = cm.build_library(batch_dir, cache_dir=CACHE_DIR, progress=progress_lib)
     else:
-        lib = []
-        for r in roots:
-            job.say(stage=f"Reading STL files in {r}", progress=0.08)
-            lib += cm.build_library(r, cache_dir=CACHE_DIR, recursive=True, progress=progress_lib)
+        lib = cm.build_library(stl_dir, cache_dir=CACHE_DIR, files=files, progress=progress_lib)
     if not lib:
-        raise RuntimeError("No usable STL files were found (names need a shade and a 7-digit case number).")
-    job.say(line=f"{len(lib)} candidate parts")
+        raise RuntimeError("None of those STL files has a 7-digit case number in its name.")
+    cases = len({c.case for c in lib})
+    job.say(line=f"{len(lib)} candidate parts, {cases} cases")
 
     # 2. photo
     job.say(stage="Reading the photo", progress=0.62, line=f"Photo: {photo}")
@@ -325,31 +335,21 @@ def _run(job, cfg):
         raise RuntimeError("No crowns were found in the photo. Check the lighting and the Background setting.")
     job.say(line=f"{len(dets)} crowns found in the photo")
 
-    # 3. matching
+    # 3. matching (outline always; shade only when the experimental option is on)
     ok_iou, ok_margin = thresholds(cfg["sensitivity"])
     job.say(stage="Matching crowns to cases", progress=0.75)
-    if use_shape:
-        rows, _, learned = cm.run_matching(dets, lib, use_color=use_shade, ok_iou=ok_iou, ok_margin=ok_margin)
+    rows, _, learned = cm.run_matching(dets, lib, use_color=use_shade, ok_iou=ok_iou, ok_margin=ok_margin)
+    looks = {}
+    if use_shade:
         if learned:
             saved = load_json(SHADE_FILE, {})
             saved.update(learned)
             save_json(SHADE_FILE, saved)
-        mode = "shape"
-    else:
         refs = load_json(SHADE_FILE, {})
-        if not refs:
-            raise RuntimeError("Shade-only needs shade colours from an earlier run with STL shape turned on, "
-                               "taken under the same camera and lights.")
-        rows = cm.shade_groups(dets, lib, refs)
-        mode = "shade"
-
-    # colour reading per crown, shown to the reviewer next to the puck shade
-    refs = load_json(SHADE_FILE, {}) if use_shade else {}
-    looks = {}
-    if refs:
         for d in dets:
-            if d.lab is not None:
+            if d.lab is not None and refs:
                 looks[d.idx] = min(refs, key=lambda sh: float(np.linalg.norm(d.lab - np.asarray(refs[sh]))))
+    mode = "shape"
 
     # 4. save + prepare the viewer
     job.say(stage="Saving results", progress=0.95)
@@ -367,7 +367,7 @@ def _run(job, cfg):
     with job.lock:
         job.ctx = dict(rect=rect, dets=dets, rows=rows, lib=lib, run_dir=run_dir, jpg=jpg)
         job.result = dict(mode=mode, crowns=crowns, image={"w": disp.shape[1], "h": disp.shape[0]},
-                          run_dir=str(run_dir), photo=str(photo), candidates=len(lib),
+                          run_dir=str(run_dir), photo=str(photo), candidates=len(lib), cases=cases, span=span,
                           thresholds={"iou": ok_iou, "margin": ok_margin})
         job.version += 1
     job.say(line=f"Saved to {run_dir}")
@@ -454,6 +454,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "forbidden"})
             html = (RES_DIR / "crown_matcher_ui.html").read_text(encoding="utf-8").replace("__CM_TOKEN__", TOKEN)
             return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+        if u.path.startswith("/branding/"):  # parent-company logo
+            f = RES_DIR / "branding" / Path(u.path).name
+            if f.suffix in (".png", ".svg") and f.is_file():
+                return self._send(200, f.read_bytes(), "image/png" if f.suffix == ".png" else "image/svg+xml")
+            return self._send(404, {"error": "not found"})
         if u.path.startswith("/fonts/"):  # bundled interface font (no token needed, nothing private)
             f = RES_DIR / "fonts" / Path(u.path).name
             if f.suffix in (".ttf", ".woff2") and f.is_file():
@@ -465,8 +470,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "forbidden"})
         try:
             if u.path == "/api/settings":
-                s = dict(DEFAULTS, **{k: v for k, v in load_json(SETTINGS_FILE, {}).items() if k in DEFAULTS})
-                return self._send(200, s)
+                return self._send(200, dict(load_settings(), day=str(date.today())))
             if u.path == "/api/job":
                 since = int(q.get("since", 0))
                 with JOB.lock:
@@ -497,6 +501,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self._body() or b"{}")
             if u.path == "/api/settings":
                 keep = {k: body[k] for k in DEFAULTS if k in body}
+                keep["v"] = SETTINGS_VERSION
                 save_json(SETTINGS_FILE, keep)
                 return self._send(200, {"saved": True})
             if u.path == "/api/browse":
