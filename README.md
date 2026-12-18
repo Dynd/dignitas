@@ -16,17 +16,17 @@ Switch **Live** on in the top bar. The screen changes for working with a fixed c
 
 **Setting up (once per station)**
 
-1. Plug in the camera by USB and choose it under **Camera → Source**; cameras are listed by name. Press **Start camera** (a 4K camera can take a few seconds to open).
+1. Plug in the camera by USB and choose it under **Camera → Source**; cameras are listed by name, without opening them. If the list looks wrong (after plugging a camera in or out), press the round-arrow button next to it. Press **Start camera**. A 4K camera can take a while to deliver its first picture; the program tries DirectShow first, then Windows Media Foundation, and gives up after a minute with a message instead of hanging.
 2. Keep one printed marker in a corner of the view, clear the surface and press **Calibrate**: it reads the scale from the marker and learns what the empty surface looks like. Enter the marker's measured size under Advanced → Printed marker.
 3. Set the focus with the **Focus** slider or **Auto-focus, then lock**. If the camera ignores the slider, **Camera settings…** opens the driver's own focus control.
-4. The word under Calibrate says how the picture looks for matching ("Good", or e.g. "Too bright", "Blurry", "Too far", "Lighting"). It only turns orange or red when something really gets in the way, and never stops anything; click it for what to do.
+4. The word under Calibrate says how the picture looks for matching ("Good", or e.g. "Too bright", "Blurry", "Too far", "Lighting", "Marker" when the marker isn't visible, "Recalibrate" when the marker looks a different size because the camera moved). It only turns orange or red, and pulses slowly, when something really gets in the way; it never stops anything. Click it for what to do.
 
 Under Advanced (live mode): **Camera resolution**, **Lock focus and exposure** (on by default) and **Remove confirmed files from the list** (off by default: STL files always stay available, even after their crown was taken away).
 
 **Sorting**
 
 1. Place crowns under the camera, one or several at a time. When they're still, each one gets its outline, case number and row ("row 3xx") on the picture; the right side shows the latest one large, with closer alternatives.
-2. **Take the crown away to confirm it.** Turn orange outlines upside down to get a more accurate match: the program combines both sides.
+2. Turn orange outlines upside down to get a more accurate match: the program combines both sides. With **Remove confirmed files from the list** switched on, taking a crown away also confirms it.
    - **Green:** matched; taking it away confirms it.
    - **Orange:** two cases are close. Turn it over, or click the right case.
    - **Red:** no STL file in the chosen dates fits it; the message says whether the dates may be the reason.
@@ -42,11 +42,13 @@ Every live session is saved as a list in the output folder's `Live sessions` fol
 
 `python test_live.py <STL folder> <folder with camera pictures> --marker-outline 35` replays camera pictures named after their case (e.g. `1927396 (1).jpg`, `1927396 (2).jpg`) as a live session and reports the results.
 
+The program always starts in photo mode.
+
 ## Settings
 
 **Files**
 
-- **Photo.** A file, or a folder to use its newest photo. You can also drop a photo onto the viewer, or press **Take photo with the camera…** to take it within the program (saved in the output folder under Camera photos).
+- **Photo.** The photo of the board, or a folder (its newest photo is used). You can also drag a photo onto the viewer, or press **Take photo with the camera…**: choose the camera, wait for its picture and take the photo (saved in the output folder under Camera photos).
 - **STL files.** One or more folders (default `Z:\Core Files Alpha\Milled Cases`); **+ Add folder** adds another.
 - **Dates.** From and to. The usual dates are yesterday's workday and the workday before (on a Monday: Thursday and Friday), because the crowns coming out of the oven were designed and milled then; **Usual dates** goes back to them. Only STL files saved in that range are read. When a crown has no matching file, the notice says whether the dates differ from the usual ones (so its file may be outside them) or suggests widening them.
 - **Output folder** is under Advanced. Results are saved automatically: each photo gets a dated folder (match list, labelled photo, sort list, updated after every decision); each live session gets a list.
@@ -55,7 +57,7 @@ Every live session is saved as a list in the output folder's `Live sessions` fol
 
 **Advanced**
 
-- **Appearance:** dark (default), light, or patriot (flag stripes, a flag and an eagle, and an air horn on every button press and every crown identified; inches only while it's on).
+- **Appearance:** dark (default), light, or patriot (flag stripes, a flag and an eagle, and an air horn on every button press and every crown identified; inches only while it's on). Patriot mode is switched on automatically on July 4th. Its **Air horn** switch turns the horn back on with one click; turning it off takes three confirmations.
 - **Units:** metric (mm) or imperial (in), for every length shown and entered.
 - **Printed marker:** what one printed marker measures across its dashed outline (38 mm / 1.50 in at true size). If your printer shrank the sheet, enter what you measure. The program also checks the scale against the STL files and corrects it if it's clearly off.
 - **Measure the board from the markers** (on by default): no need to measure the board or place the markers precisely.

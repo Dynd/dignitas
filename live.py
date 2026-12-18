@@ -36,8 +36,13 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 
 # ---------------------------------------------------------------- frame sources
 class CameraSource:
-    def __init__(self, index=0, res="3840x2160", lock=True, focus=None):
-        api = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
+    """One camera. Opening only asks for the format and size; focus and exposure are locked
+    after the first picture has arrived, because every setting can make a driver pause."""
+
+    def __init__(self, index=0, res="3840x2160", lock=True, focus=None, api=None):
+        if api is None:
+            api = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
+        self.api = api
         self.cap = cv2.VideoCapture(int(index), api)
         if not self.cap.isOpened():
             raise RuntimeError(f"Camera {int(index) + 1} could not be opened. Is it plugged in and not used by another program?")
@@ -45,16 +50,9 @@ class CameraSource:
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # 4K over USB needs MJPEG
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
-        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.size = (int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
-        self.focus_range = self._focus_range()
-        if lock:
-            self.lock(focus)
-
-    def _focus_range(self):
-        """The focus range in the driver's units. Most USB (UVC) cameras use 0-255; asking a
-        driver for values far outside its range can hang it, so this isn't probed."""
-        return 0.0, float(os.environ.get("CM_FOCUS_MAX", 255))
+        self.focus_range = (0.0, float(os.environ.get("CM_FOCUS_MAX", 255)))  # UVC cameras: usually 0-255
+        self.want_lock, self.want_focus, self.locked = lock, focus, False
 
     def set_focus(self, percent):
         """Manual focus as a percentage of the camera's range (autofocus off)."""
@@ -66,12 +64,15 @@ class CameraSource:
             pass
 
     def get_focus(self):
+        """The camera's focus as a %, or None if the driver doesn't say (many report 0 or -1)."""
         lo, hi = self.focus_range
         try:
             v = self.cap.get(cv2.CAP_PROP_FOCUS)
-            return round(100.0 * (v - lo) / (hi - lo), 1) if hi > lo else None
         except cv2.error:
             return None
+        if v is None or v <= lo or hi <= lo:
+            return None
+        return round(100.0 * (v - lo) / (hi - lo), 1)
 
     def autofocus(self, on):
         try:
@@ -80,12 +81,21 @@ class CameraSource:
             pass
 
     def lock(self, focus=None):
-        """Stop the picture changing between crowns: fixed focus and exposure (if the driver lets us)."""
-        for prop, val in ((cv2.CAP_PROP_AUTOFOCUS, 0), (cv2.CAP_PROP_AUTO_EXPOSURE, 0.25), (cv2.CAP_PROP_AUTO_WB, 0)):
+        """Fixed focus, exposure and white balance. Reading the current exposure and setting
+        it back switches DirectShow cameras to manual at today's value."""
+        for prop, val in ((cv2.CAP_PROP_AUTOFOCUS, 0), (cv2.CAP_PROP_AUTO_WB, 0)):
             try:
                 self.cap.set(prop, val)
             except cv2.error:
                 pass
+        try:
+            e = self.cap.get(cv2.CAP_PROP_EXPOSURE)
+            if e not in (None, 0, -1):
+                self.cap.set(cv2.CAP_PROP_EXPOSURE, e)
+            else:
+                self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
+        except cv2.error:
+            pass
         if focus is not None:
             self.set_focus(focus)
 
@@ -97,10 +107,65 @@ class CameraSource:
 
     def read(self):
         ok, frame = self.cap.read()
+        if ok and self.want_lock and not self.locked:
+            self.locked = True
+            self.lock(self.want_focus)
         return frame if ok else None
 
     def close(self):
-        self.cap.release()
+        try:
+            self.cap.release()
+        except Exception:
+            pass
+
+
+def open_camera(index, res="3840x2160", lock=True, focus=None, timeout=60.0, say=lambda text: None, alive=lambda: True):
+    """Open a camera and wait for its first picture, giving up after `timeout` seconds.
+
+    DirectShow is tried first (usually quickest); if it gives no picture within 25 s the
+    Windows Media Foundation route is tried. A driver can block inside OpenCV, so each try
+    runs in its own thread and is simply abandoned (and closed later) if it takes too long."""
+    routes = [("DirectShow", cv2.CAP_DSHOW), ("Media Foundation", cv2.CAP_MSMF)] if os.name == "nt" else [("camera", cv2.CAP_ANY)]
+    t0 = time.time()
+    last_err = "no picture"
+    for k, (name, api) in enumerate(routes):
+        deadline = t0 + (timeout if k == len(routes) - 1 else min(25.0, timeout))
+        if time.time() > deadline - 1 or not alive():
+            break
+        box = {}
+
+        def attempt(box=box, api=api, deadline=deadline):
+            try:
+                src = CameraSource(index, res, lock, focus, api)
+                f = None
+                while f is None and time.time() < deadline and not box.get("abandoned"):
+                    f = src.read()
+                    if f is None:
+                        time.sleep(0.1)
+                if f is None:
+                    src.close()
+                    box["err"] = "the camera opened but sent no picture"
+                    return
+                if box.get("abandoned"):
+                    src.close()  # it came back after we gave up on it
+                    return
+                box["src"], box["frame"] = src, f
+            except Exception as e:
+                box["err"] = str(e)
+
+        th = threading.Thread(target=attempt, daemon=True)
+        th.start()
+        while th.is_alive() and time.time() < deadline and alive():
+            say(f"Starting the camera ({name}) - {int(time.time() - t0)} s")
+            th.join(0.5)
+        if "src" in box:
+            return box["src"], box["frame"]
+        box["abandoned"] = True
+        last_err = box.get("err") or f"no picture after {int(time.time() - t0)} seconds"
+    if not alive():
+        raise RuntimeError("Stopped.")
+    raise RuntimeError(f"The camera didn't start ({last_err}). Unplug it and plug it back in, close other "
+                       "programs that use it, or choose another camera, then try again.")
 
 
 def now_tick(sess, every=3.0):
@@ -192,61 +257,75 @@ def _windows_camera_names():
 
 
 def list_cameras(max_index=6):
-    """Cameras that are really there, with their names.
+    """The cameras' names, in the order OpenCV numbers them - without opening any camera
+    (opening one to test it can disturb a camera that is in use, or even reset it).
 
-    Best: DirectShow's own list (pygrabber), in exactly the order OpenCV numbers cameras.
-    Otherwise: try each number - DirectShow says a camera is "open" at every number, so a
-    number only counts if it delivers a picture - and pair them with Windows' camera names."""
+    Best: DirectShow's own list (pygrabber), in exactly that order. Otherwise Windows' list of
+    cameras, which is normally in the same order."""
     try:
         from pygrabber.dshow_graph import FilterGraph
         names = list(FilterGraph().get_input_devices())
-        return [{"id": f"camera:{i}", "name": n} for i, n in enumerate(names)]
+        if names:
+            return [{"id": f"camera:{i}", "name": n} for i, n in enumerate(names)]
     except Exception:
         pass
-    api = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
-    working = []
-    for i in range(max_index):
-        cap = cv2.VideoCapture(i, api)
-        ok = bool(cap.isOpened() and cap.read()[0])
-        cap.release()
-        if ok:
-            working.append(i)
-        elif i >= max(2, len(working) + 1):
-            break  # cameras are numbered without gaps
     names = _windows_camera_names()
-    if names and len(names) == len(working):
-        return [{"id": f"camera:{i}", "name": n} for i, n in zip(working, names)]
-    return [{"id": f"camera:{i}", "name": f"Camera {k + 1}"} for k, i in enumerate(working)]
+    if names:
+        return [{"id": f"camera:{i}", "name": n} for i, n in enumerate(names[:max_index])]
+    return [{"id": "camera:0", "name": "Camera 1"}]
 
 
 class CaptureSession:
-    """Just a camera picture (for taking a board photo in photo mode)."""
+    """Just a camera picture (for taking the board photo in photo mode). Opens in the
+    background; `state` is starting / ready / error."""
 
     def __init__(self, index=0, res="3840x2160"):
-        self.src = CameraSource(index, res, lock=False)
-        self.frame, self.view_jpg, self.running = None, None, True
-        threading.Thread(target=self._loop, daemon=True).start()
+        self.src, self.frame, self.view_jpg, self.running = None, None, None, True
+        self.state, self.text, self.error, self.t0 = "starting", "Starting the camera", None, time.time()
+        threading.Thread(target=self._run, args=(index, res), daemon=True).start()
 
-    def _loop(self):
-        last = 0.0
+    def _run(self, index, res):
+        try:
+            self.src, first = open_camera(index, res, lock=False, timeout=60.0,
+                                          say=lambda t: setattr(self, "text", t), alive=lambda: self.running)
+        except Exception as e:
+            self.state, self.error, self.text = "error", str(e), str(e)
+            return
+        if not self.running:
+            self.src.close()
+            return
+        self._show(first)
+        self.state, self.text = "ready", "Camera ready"
+        last_ok = time.time()
         while self.running:
             f = self.src.read()
             if f is None:
+                if time.time() - last_ok > 5:
+                    self.state, self.error = "error", "The camera stopped sending pictures."
+                    break
                 time.sleep(0.05)
                 continue
-            self.frame = f
-            if time.time() - last > 0.08:
-                last = time.time()
-                sc = min(1.0, 1280 / f.shape[1])
-                ok, buf = cv2.imencode(".jpg", cv2.resize(f, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA),
-                                       [cv2.IMWRITE_JPEG_QUALITY, 78])
-                if ok:
-                    self.view_jpg = buf.tobytes()
+            last_ok = time.time()
+            self._show(f)
+
+    def _show(self, f):
+        self.frame = f
+        if time.time() - getattr(self, "_last", 0.0) > 0.08:
+            self._last = time.time()
+            sc = min(1.0, 1280 / f.shape[1])
+            ok, buf = cv2.imencode(".jpg", cv2.resize(f, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA),
+                                   [cv2.IMWRITE_JPEG_QUALITY, 78])
+            if ok:
+                self.view_jpg = buf.tobytes()
+
+    def status(self):
+        return {"state": self.state, "text": self.text, "error": self.error, "seconds": int(time.time() - self.t0)}
 
     def close(self):
         self.running = False
         time.sleep(0.1)
-        self.src.close()
+        if self.src is not None:
+            self.src.close()
 
 
 # ---------------------------------------------------------------- the session
@@ -307,7 +386,10 @@ class LiveSession:
                 if str(source).startswith("folder") or source == "test":
                     src = FolderSource(test_dir)
                 else:
-                    src = CameraSource(int(str(source).split(":")[-1]), res, lock, focus)
+                    src, first = open_camera(int(str(source).split(":")[-1]), res, lock, focus, timeout=60.0,
+                                             say=lambda t: setattr(self, "hint", t), alive=lambda: self.running)
+                    with self.lock:
+                        self.frame, self.frame_t = first, time.time()
             except Exception as e:
                 self.running = False
                 self.status, self.hint, self.error = "Camera problem", str(e), str(e)
@@ -316,6 +398,7 @@ class LiveSession:
                 src.close()
                 return
             self.src = src
+            self._started_t = time.time()
             threading.Thread(target=self._grab_loop, daemon=True).start()
             self._work_loop()
         threading.Thread(target=open_and_run, daemon=True).start()
@@ -502,12 +585,36 @@ class LiveSession:
         if self.focus_score and self.focus_score < 8:
             return ("Blurry", "alert", "The picture is out of focus, which blurs the crown outlines.",
                     "Use the Focus slider or Auto-focus, then lock.")
+        # the marker: still there, and still the size it was at calibration?
+        now = time.time()
+        if now - getattr(self, "_marker_check", 0.0) > 3.0:
+            self._marker_check = now
+            half = cv2.resize(f, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+            obs = cm.detect_markers(half)
+            if obs:
+                sides = [np.mean([np.linalg.norm(c[k] - c[(k + 1) % 4]) for k in range(4)]) * 2 for c in obs.values()]
+                self._marker_seen, self._marker_ppm = now, float(np.mean(sides) / self.marker_mm)
+        seen = getattr(self, "_marker_seen", 0.0)
+        if seen and now - seen < 8 and getattr(self, "_marker_ppm", 0.0):
+            off = self._marker_ppm / self.px_per_mm - 1
+            if abs(off) > 0.04:
+                return ("Recalibrate", "alert", f"The marker looks {abs(off) * 100:.0f} % {'bigger' if off > 0 else 'smaller'} than when the "
+                        "program was calibrated: the camera has moved or zoomed, so crown sizes are off.",
+                        "Clear the surface and press Calibrate.")
+        elif now - getattr(self, "_started_t", now) > 8:
+            return ("Marker", "warn", "The printed marker isn't visible (moved, covered or out of view). Matching uses the scale from "
+                    "the last calibration, which is only right if the camera hasn't moved since.",
+                    "Put the marker back flat in a corner of the view, fully visible. If the camera was moved, press Calibrate.")
         if self.moving_since and time.time() - self.moving_since > 12:
             return ("Moving", "warn", "The picture has kept changing for a while (a hand in view, a flickering light or a camera that moves).",
                     "Keep hands out of view between crowns and make sure the camera is fixed and the lights don't flicker.")
         if surf is not None and surf.mean() < 0.3:
             return ("Surface", "warn", "Only a small part of the picture looks like a plain work surface.",
                     "Use a plain matte surface that fills most of the view, without patterns or seams.")
+        if getattr(self, "light_changed", False):
+            return ("Lighting", "warn", "Most of the surface looks different from when it was learned (the light or the camera's "
+                    "brightness changed), so crowns can't be told apart from the surface.",
+                    "Clear the surface and press Calibrate.")
         if self.bg_lab is not None and not moving and not self.tracks:
             lo = 2.5 / self.px_per_mm
             lab_s = cv2.cvtColor(cv2.resize(f, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB)
@@ -585,11 +692,13 @@ class LiveSession:
         return big, lo
 
     @staticmethod
-    def _change(lab_f, lab_bg):
+    def _change(lab_f, lab_bg, drift=(0.0, 0.0, 0.0)):
         """How much brighter or more coloured each pixel is than the empty surface. Shadows
-        (darker, same colour) don't count."""
-        dL = lab_f[..., 0].astype(np.int16) - lab_bg[..., 0].astype(np.int16)
-        dab = np.abs(lab_f[..., 1:].astype(np.int16) - lab_bg[..., 1:].astype(np.int16)).sum(axis=2)
+        (darker, same colour) don't count. `drift` is a whole-picture change in brightness and
+        colour (the camera re-adjusting, a light coming on) that is taken out first."""
+        dL = lab_f[..., 0].astype(np.int16) - lab_bg[..., 0].astype(np.int16) - np.int16(round(drift[0]))
+        dab = (np.abs(lab_f[..., 1].astype(np.int16) - lab_bg[..., 1].astype(np.int16) - np.int16(round(drift[1])))
+               + np.abs(lab_f[..., 2].astype(np.int16) - lab_bg[..., 2].astype(np.int16) - np.int16(round(drift[2]))))
         # colour change only counts where it isn't much darker: shadows, hands and sleeves are
         return np.maximum(dL, 0) + np.where(dL > -10, 1.5 * dab, 0)
 
@@ -604,12 +713,21 @@ class LiveSession:
         small_f = cv2.resize(f, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA)
         lab_s = cv2.cvtColor(small_f, cv2.COLOR_BGR2LAB)
         use_bg = self.bg_small is not None and self.bg_small.shape == lab_s.shape and self.bg_lab.shape[:2] == f.shape[:2]
+        drift = (0.0, 0.0, 0.0)
         if use_bg:
-            small = self._change(lab_s, self.bg_small)
             surface, _ = self.surface
-            if surface.shape != small.shape:
-                surface = cv2.resize(surface.astype(np.uint8), (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+            if surface.shape != lab_s.shape[:2]:
+                surface = cv2.resize(surface.astype(np.uint8), (lab_s.shape[1], lab_s.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+            # the typical difference over the surface is lighting, not crowns (they cover little of it)
+            diff = lab_s.astype(np.int16) - self.bg_small.astype(np.int16)
+            if surface.any():
+                drift = tuple(float(np.median(diff[..., k][surface])) for k in range(3))
+            small = self._change(lab_s, self.bg_small, drift)
             mask = ((small > 35) & surface).astype(np.uint8)
+            if float(np.mean(mask[surface] > 0)) > 0.15:  # most of the surface "changed": lighting, not crowns
+                self.light_changed = True
+                return []
+            self.light_changed = False
         else:
             L = lab_s[..., 0].astype(np.float32)
             disk = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
@@ -640,7 +758,8 @@ class LiveSession:
             if use_bg:
                 # outline from the change itself, at full resolution: halfway between the
                 # surface and the crown, which puts the edge where the eye sees it
-                change = self._change(cv2.cvtColor(f[Y0:Y1, X0:X1], cv2.COLOR_BGR2LAB), self.bg_lab[Y0:Y1, X0:X1])
+                lab_c = cv2.cvtColor(f[Y0:Y1, X0:X1], cv2.COLOR_BGR2LAB)
+                change = self._change(lab_c, self.bg_lab[Y0:Y1, X0:X1], drift)
                 c = cv2.GaussianBlur(change.astype(np.float32), (0, 0), 1.0)
                 inside = cv2.resize((labels[max(0, y - pad):y + h + pad, max(0, x - pad):x + w + pad] == i).astype(np.uint8),
                                     (X1 - X0, Y1 - Y0), interpolation=cv2.INTER_NEAREST) > 0
@@ -654,8 +773,23 @@ class LiveSession:
                 cnt = max(cnts, key=cv2.contourArea)
                 if cv2.contourArea(cnt) / cm.PPM ** 2 < 8:
                     continue
+                bx, by, bw, bh = cv2.boundingRect(cnt)
+                Hm, Wm = m.shape
+                edges = (bx <= 1) + (by <= 1) + (bx + bw >= Wm - 1) + (by + bh >= Hm - 1)
+                if edges >= 2:
+                    continue  # the "change" fills the whole patch: a lighting difference, not a crown
                 full = np.zeros_like(m)
                 cv2.drawContours(full, [cnt], -1, 255, -1)
+                # a crown stands out from the surface right around it in this very picture
+                inside_s = cv2.resize(full, (X1 - X0, Y1 - Y0), interpolation=cv2.INTER_NEAREST) > 0
+                k5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(2 * 4 * self.px_per_mm) | 1,) * 2)
+                ring = (cv2.dilate(inside_s.astype(np.uint8), k5) > 0) & ~inside_s
+                if ring.sum() > 20 and inside_s.sum() > 20:
+                    Lin, Lring = float(np.median(lab_c[..., 0][inside_s])), float(np.median(lab_c[..., 0][ring]))
+                    abin = np.median(lab_c[..., 1:][inside_s], axis=0).astype(np.float32)
+                    abring = np.median(lab_c[..., 1:][ring], axis=0).astype(np.float32)
+                    if Lin - Lring < 15 and float(np.abs(abin - abring).sum()) < 10:
+                        continue  # looks just like the surface around it
                 (_, _), (rw, rh), _ = cv2.minAreaRect(cnt)
                 if min(rw, rh) / cm.PPM < 3.5 or max(rw, rh) / cm.PPM > 65:
                     continue  # a sliver or something far longer than any bridge

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "1.8.0"  # the interface checks it carries the same number
+VERSION = "1.9.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -41,6 +41,8 @@ def _pick_and_exit():
 if __name__ == "__main__" and len(sys.argv) > 4 and sys.argv[1] == "--pick":
     _pick_and_exit()
 
+import os as _os
+_os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")  # MSMF cameras otherwise take very long to open
 import contextlib
 import csv
 import io
@@ -91,7 +93,7 @@ DEFAULTS = {
     "photo": "", "stl_dirs": [DEFAULT_STL_DIR], "reports_dir": "",
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
-    "units": "mm", "board_auto": True, "auto_zoom": False, "theme": "dark", "mode": "static",
+    "units": "mm", "board_auto": True, "auto_zoom": False, "theme": "dark", "mode": "static", "horn": True,
     "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_scale": 0.97, "live_eliminate": False,
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
@@ -496,14 +498,24 @@ class CameraForPhoto:
         return self.cap
 
     def open(self, body):
+        """Start the camera in the background (returns at once; see status())."""
         cfg = dict(load_settings(), **(body.get("settings") or {}))
-        if LIVE.sess is not None and LIVE.sess.running:
+        if LIVE.sess is not None and LIVE.sess.running and LIVE.sess.frame is not None:
             return {"shared": True}
+        source = str(body.get("source") or cfg.get("live_source", "camera:0"))
         with self.lock:
+            if self.cap is not None and getattr(self.cap, "source", None) != source:
+                self.cap.close()
+                self.cap = None
             if self.cap is None:
-                idx = int(str(cfg.get("live_source", "camera:0")).split(":")[-1])
-                self.cap = lv.CaptureSession(idx, cfg.get("live_res", "3840x2160"))
+                self.cap = lv.CaptureSession(int(source.split(":")[-1]), cfg.get("live_res", "3840x2160"))
+                self.cap.source = source
         return {"shared": False}
+
+    def status(self):
+        if LIVE.sess is not None and LIVE.sess.running and LIVE.sess.frame is not None:
+            return {"state": "ready", "text": "Camera ready", "error": None}
+        return self.cap.status() if self.cap is not None else {"state": "off", "text": "", "error": None}
 
     def jpeg(self):
         src = self._frame_source()
@@ -799,7 +811,7 @@ class Handler(BaseHTTPRequestHandler):
                 # default day: the previous workday - crowns out of the oven today were designed
                 # and milled the workday before (and the one before that)
                 d0, d1 = cm.default_range()
-                return self._send(200, dict(load_settings(), day_from=str(d0), day_to=str(d1),
+                return self._send(200, dict(load_settings(), mode="static", day_from=str(d0), day_to=str(d1),
                                             today=str(date.today()), version=VERSION))
             if u.path == "/api/job":
                 since = int(q.get("since", 0))
@@ -822,6 +834,8 @@ class Handler(BaseHTTPRequestHandler):
                 if LIVE.sess is None:
                     return self._send(200, {"running": False, "status": "Camera off", "hint": "", "entries": []})
                 return self._send(200, LIVE.sess.state())
+            if u.path == "/api/camera/status":
+                return self._send(200, CAM.status())
             if u.path == "/api/live/cameras":
                 return self._send(200, {"cameras": lv.list_cameras()})
             if u.path == "/api/camera/stream":  # photo mode's camera preview
