@@ -228,13 +228,24 @@ details.adv[open] summary { margin-bottom: 14px; }
 
 /* run bar */
 .runbar { padding: 16px 20px 18px; border-top: 2px solid var(--line); background: var(--panel); }
-.progress { height: 8px; border-radius: 4px; background: var(--line); margin-top: 12px; overflow: hidden; visibility: hidden; }
+.progress { height: 14px; border-radius: 7px; background: var(--line); margin-top: 14px; overflow: hidden; visibility: hidden; position: relative; }
+.progress.busy::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(-45deg, rgba(255,255,255,.16) 0 10px, transparent 10px 20px);
+  background-size: 28px 28px; animation: stripes .8s linear infinite; }
+@keyframes stripes { from { background-position: 0 0; } to { background-position: 28px 0; } }
+.progress.indet #progFill { width: 35% !important; animation: slide 1.6s ease-in-out infinite; }
+@keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .progress.busy::after, .progress.indet #progFill { animation: none; } }
 .progress.show { visibility: visible; }
 .progress div { height: 100%; width: 0; background: var(--gold); transition: width .3s; }
-#eta { margin: 6px 0 0; font-size: 13px; font-weight: 700; color: var(--gold-hi); min-height: 0; }
+#eta { margin: 6px 0 0; font-size: 15px; font-weight: 800; color: var(--gold-hi); min-height: 0; }
 #eta:empty { display: none; }
 #stage.err { color: var(--none); }
-#stage { margin: 8px 0 0; min-height: 18px; color: var(--text-2); font-size: 13px; font-weight: 600; }
+#stage { margin: 8px 0 0; min-height: 18px; color: var(--text); font-size: 15px; font-weight: 700; }
+#stage.working::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px;
+  border: 2px solid var(--gold-hi); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+#prepWarn { margin: 6px 0 0; color: var(--review); font-weight: 700; font-size: 13px; }
+#prepWarn:empty { display: none; }
 #stage.err { color: var(--none); }
 
 /* ---------- viewer */
@@ -311,6 +322,8 @@ details.adv[open] summary { margin-bottom: 14px; }
 .answer.ok .anslbl { color: var(--ok); } .answer.review .anslbl { color: var(--review); } .answer.none .anslbl { color: var(--none); }
 .anscase { font-size: 44px; font-weight: 800; letter-spacing: .03em; line-height: 1.1; font-variant-numeric: tabular-nums; margin-top: 4px; }
 .ansrow { font-size: 28px; font-weight: 800; color: var(--gold-hi); min-height: 0; line-height: 1.15; }
+.ansmulti { font-weight: 700; margin-top: 6px; }
+.ansmulti:empty { display: none; }
 .ansguide { margin: 10px 0 0; font-weight: 700; color: var(--text); font-size: 14px; }
 .anshint { margin: 8px 0 0; color: var(--text-2); font-weight: 600; }
 .ansalts { display: flex; flex-direction: column; gap: 6px; }
@@ -338,14 +351,28 @@ details.adv[open] summary { margin-bottom: 14px; }
 .notice .btn { margin-top: 8px; }
 .notice.good { background: rgba(127,174,123,.10); border-left-color: var(--ok); }
 .notice ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; max-height: 140px; overflow-y: auto; }
+.warncell { color: var(--review); font-weight: 700; }
+.notice { max-height: 24vh; overflow-y: auto; flex: none; }
+.results .list { min-height: 150px; }
+.results .detail { max-height: 44vh; overflow-y: auto; flex: none; }
+.notice .pc { font-weight: 800; }
+.notice.part { background: rgba(255,176,46,.10); border-left-color: var(--review); }
 .notice details summary { cursor: pointer; color: var(--text-2); font-size: 13px; margin-top: 2px; }
 .prep { color: var(--text-2); font-weight: 600; }
 .warnhint { color: var(--review); font-weight: 700; }
 .prep.err { color: var(--none); }
 .dlg.help { max-width: 560px; }
-.dlg.help ol { padding-left: 20px; margin: 8px 0 14px; }
-.dlg.help li { margin-bottom: 6px; }
-.dlg.help h3 { font-size: 14px; margin: 14px 0 4px; }
+.dlg.help ol { padding-left: 20px; margin: 4px 0 8px; }
+.dlg.help li { margin-bottom: 3px; }
+.dlg.help h3 { font-size: 14px; margin: 10px 0 2px; }
+.dlg.help h2 { margin-bottom: 4px; }
+#helpVer { margin-top: 12px; }
+dialog#changelogDlg { width: min(720px, 94vw); }
+.changelog { max-height: 70vh; overflow-y: auto; padding-right: 6px; }
+.changelog h3 { font-size: 15px; margin: 14px 0 4px; color: var(--gold-hi); }
+.changelog h3:first-child { margin-top: 0; }
+.changelog ul { margin: 0 0 6px; padding-left: 20px; }
+.changelog li { margin-bottom: 2px; color: var(--text-2); }
 dialog#helpDlg { width: min(600px, 94vw); }
 dialog#camDlg { width: min(900px, 96vw); }
 .campreview { position: relative; background: #000; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; border-radius: 3px; overflow: hidden; }
@@ -482,8 +509,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
           <div class="path"><select id="live_source" data-key="live_source"><option value="camera:0">Looking for cameras…</option></select><button class="btn iconbtn" type="button" id="camRefresh" title="Look for cameras again" aria-label="Look for cameras again"><svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
         </div>
         <div class="field">
-          <label class="lbl" for="live_focus">Focus <span class="focusval" id="focusVal"></span></label>
-          <div class="slimrow"><div class="slider"><input type="range" id="live_focus" data-key="live_focus" min="0" max="100" step="1" aria-label="Focus"></div></div>
+          <label class="lbl">Focus</label>
           <div class="camtools"><button class="btn" type="button" id="camAF" title="Let the camera focus by itself for a moment, then lock it">Auto-focus, then lock</button></div>
         </div>
         <div class="camtools">
@@ -510,6 +536,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
           </div>
           <div class="daterow2"><button class="btn sm" type="button" id="dayUsual" title="Yesterday's workday and the workday before">Usual dates</button>
             <span class="hint" id="dayHint"></span></div>
+          <p id="prepWarn" role="status"></p>
         </div>
       </section>
 
@@ -531,9 +558,9 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
             <span><b>Remove confirmed files from the list</b><span class="d">When a crown is taken away, its STL file is no longer offered for the next crowns. Off: files always stay available.</span></span></label>
         </div>
         <div class="field">
-          <label class="lbl" for="out_dir">Output folder</label>
+          <label class="lbl" for="out_dir">Audit Trail Output Folder</label>
           <div class="path"><input type="text" id="out_dir" data-key="out_dir" spellcheck="false"><button class="btn" type="button" data-browse="out_dir" data-kind="folder">Browse</button></div>
-          <p class="hint">Results are saved here automatically: one dated folder per photo, one list per live session.</p>
+          <p class="hint">A text file per day with everything shown under Activity (runs, matches, decisions, live crowns) is written here, like an audit trail.</p>
         </div>
         <div class="field">
           <label class="lbl">Appearance</label>
@@ -555,6 +582,8 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
           <p class="warn" id="checkWarn" hidden></p>
         </div>
         <div class="field static-only">
+          <label class="check"><input type="checkbox" id="spotlight" data-key="spotlight"><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2.4"/></svg></span>
+            <span><b>Spotlight the selection</b><span class="d">Blur and darken the rest of the photo while crowns are selected, searched or shown as a case group.</span></span></label>
           <label class="check"><input type="checkbox" id="auto_zoom" data-key="auto_zoom"><span class="box"><svg viewBox="0 0 12 12"><path d="M1.5 6.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2.4"/></svg></span>
             <span><b>Zoom to the selection</b><span class="d">Zoom the photo onto a searched case, a case group or a selected crown. Off: the photo stays still and only the highlighting changes; zoom with the mouse wheel or the + and - buttons.</span></span></label>
         </div>
@@ -626,6 +655,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
         <div class="anslbl" id="ansLbl">Waiting for a crown</div>
         <div class="anscase" id="ansCase">–</div>
         <div class="ansrow" id="ansRow"></div>
+        <div class="ansmulti" id="ansMulti"></div>
         <p class="ansguide" id="ansGuide">Turn orange outlines upside down to get a more accurate match.</p>
         <p class="anshint" id="ansHint">Place a crown under the camera.</p>
       </div>
@@ -692,32 +722,36 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 </dialog>
 <dialog id="hornDlg3">
   <form method="dialog"><div class="dlg"><h2>Switch off the air horn?</h2></div>
-    <div class="dlgfoot"><span class="msg"></span><button class="btn" value="no">Cancel</button><button class="btn solid" value="yes">Confirm</button></div></form>
+    <div class="dlgfoot"><span class="msg"></span><button class="btn" value="no">Cancel</button><button class="btn solid" value="yes" id="hornFinal">Confirm</button></div></form>
+</dialog>
+
+<dialog id="changelogDlg">
+  <form method="dialog">
+    <div class="dlg"><h2>Changelog</h2><div class="changelog" id="changelog"></div></div>
+    <div class="dlgfoot"><span class="msg"></span><button class="btn solid" value="cancel">Close</button></div>
+  </form>
 </dialog>
 
 <dialog id="helpDlg">
   <form method="dialog">
     <div class="dlg help">
       <h2>How to use Crown Matcher</h2>
+      <h3>Photo mode</h3>
       <ol>
-        <li><b>Lay out the crowns</b> on the marker board, any way up and not touching. Keep all four markers in view and take the photo from straight above.</li>
-        <li><b>Choose the photo</b> (or drop it on the viewer). Check the STL folders and the dates: normally yesterday and the workday before (<b>Usual dates</b>). The STL files for those dates are prepared in the background as soon as they're chosen.</li>
-        <li><b>Press Match crowns.</b> Each crown is outlined: green = matched, orange = check it, red = no matching STL file.</li>
-        <li><b>Review the orange ones.</b> Click a crown to see its closest cases, then press Enter to accept the suggestion or pick another. N marks "no match". The photo stays still; zoom with the mouse wheel or + and -, or turn on Zoom to the selection under Advanced.</li>
-        <li><b>Find a case:</b> scan a case barcode (wherever the cursor is) or type the number into the box at the top. Its crowns light up on the photo; the next scan replaces the number automatically. Clicking the box selects the whole number for copying.</li>
-        <li><b>Case groups:</b> the 0xx to 9xx buttons highlight every crown whose case number's last three digits start with that digit (1927349 is in 3xx), showing those three digits on the photo.</li>
-        <li><b>Results save themselves</b> to the output folder (under Advanced): the match list, a labelled photo and a sort list, updated after every decision.</li>
+        <li>Lay the crowns on the marker board, any way up, not touching, all four markers in view. Take the photo from straight above (or with <b>Take photo with the camera…</b>).</li>
+        <li>Check the STL folders and dates (usually yesterday and the workday before), then press <b>Match crowns</b>. Green = matched, orange = check, red = no matching STL file.</li>
+        <li>Click an orange crown to see its closest cases and pick the right one.</li>
+        <li>Scan or type a case number at the top to light up its crowns. The 0xx-9xx buttons show every crown of a case group.</li>
       </ol>
       <h3>Live mode</h3>
       <ol>
-        <li>Switch <b>Live</b> on (top right), choose the camera and press <b>Start camera</b>. Keep one printed marker in a corner of the view, clear the surface and press <b>Calibrate</b> (scale and empty surface in one go). Set the focus with the slider or <b>Auto-focus, then lock</b>.</li>
-        <li>The word under Calibrate says how the picture looks for matching. It only turns orange or red when something really gets in the way; click it for what to do.</li>
-        <li>Place crowns under the camera, one or several. When they're still, each gets its case and row on the picture; the right side shows the latest one large.</li>
-        <li><b>Take the crown away to confirm it.</b> Turn orange outlines upside down to get a more accurate match. Red: no STL file in the chosen dates fits it.</li>
-        <li>Click another case to choose it. <b>Clear</b> (C) wipes the live view if it gets confused; Ctrl+Z undoes the last confirmation. If the camera list looks wrong, press the round-arrow button next to it.</li>
+        <li>Switch <b>Live</b> on, choose the camera, press <b>Start camera</b>. With a marker in a corner and the surface clear, press <b>Calibrate</b>.</li>
+        <li>Place crowns under the camera; each gets its case and row on the picture. Turn orange ones upside down for a better match.</li>
+        <li>The word under Calibrate warns when the picture gets in the way of matching; click it for advice. <b>Clear</b> resets a confused view.</li>
       </ol>
       <h3>Good to know</h3>
-      <p class="hint">Crowns that look alike from above (same tooth, same size) can't always be told apart from the outline alone; those go to review rather than being guessed. A sharp, full-resolution photo with even light gives the clearest outlines. Use <b>Print markers</b> to print the corner markers; measure one under Advanced if your printer may have scaled the page.</p>
+      <p class="hint">Look-alike crowns go to review rather than being guessed. Cases with several crowns are warned about when not all of their crowns are found. Everything shown under Activity is also written to a text file in the Audit Trail Output Folder (Advanced).</p>
+      <button class="btn sm" type="button" id="changelogBtn">Changelog</button>
       <p class="hint" id="helpVer"></p>
     </div>
     <div class="dlgfoot"><button class="btn solid" value="cancel">Close</button></div>
@@ -745,7 +779,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 <script>
 "use strict";
 const TOKEN = "__CM_TOKEN__";
-const UI_VERSION = "1.9.0";
+const UI_VERSION = "2.1.0";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -808,7 +842,7 @@ function showFields() {
   for (const name of ["background", "scale_mode", "units", "theme"])
     for (const r of $$(`input[name=${name}]`)) r.checked = r.value === (name === "theme" && typeof julyFourth === "function" && julyFourth() ? "patriot" : S.settings[name]);
   for (const u of $$(".u")) u.textContent = imperial() ? "in" : "mm";
-  const fv = $("#live_focus"); if (fv) { $("#focusVal").textContent = `${fv.value}%`; fv.style.setProperty("--pct", `${fv.value}%`); }
+
 }
 async function loadSettings() {
   S.settings = await api("/api/settings");
@@ -816,7 +850,7 @@ async function loadSettings() {
     const b = $("#verBanner"); b.hidden = false;
     b.textContent = `An older copy of Crown Matcher (${S.settings.version || "before 1.3"}) is still running behind this screen. Close every Crown Matcher window, then start it again.`;
   }
-  $("#helpVer").textContent = `Crown Matcher ${UI_VERSION}`;
+  $("#helpVer").textContent = `Crown Matcher ${UI_VERSION} · Created by David de Jong`;
   S.usual = [S.settings.day_from, S.settings.day_to];
   S.serverToday = S.settings.today;
   $("#dayFrom").value = S.settings.day_from; $("#dayTo").value = S.settings.day_to;
@@ -856,7 +890,10 @@ $("#horn").addEventListener("change", async e => {
   if (!(await ask("#hornDlg1"))) return;
   $("#hornSure").value = ""; $("#hornSureOk").disabled = true;
   if (!(await ask("#hornDlg2"))) return;
-  if (!(await ask("#hornDlg3"))) return;
+  const fin = $("#hornFinal"); let left = 10; fin.disabled = true; fin.textContent = `Confirm (${left})`;
+  const tick = setInterval(() => { left--; if (left > 0) fin.textContent = `Confirm (${left})`; else { clearInterval(tick); fin.disabled = false; fin.textContent = "Confirm"; } }, 1000);
+  const yes = await ask("#hornDlg3"); clearInterval(tick); fin.disabled = false; fin.textContent = "Confirm";
+  if (!yes) return;
   S.settings.horn = false; e.target.checked = false; saveSettings(); toast("Air horn switched off.");
 });
 /* July 4th: patriot mode, no matter what */
@@ -960,10 +997,17 @@ async function prepare() {
 }
 function showPrep(st) {  // shown under Match crowns / the camera button while files are being prepared
   S.prep = st;
+  $("#prepWarn").textContent = st.warning || "";
   const el = $("#stage");
-  if (!S.live && (S.polling !== null || S.result)) return;  // a photo run's own messages take precedence
+  if (S.polling !== null || (!S.live && S.result && st.state !== "running")) return;  // a photo run's own messages take precedence
+  if (S.live && S.camOn && S.liveState && S.liveState.status === "Starting the camera") return;
   el.textContent = st.state === "idle" ? "" : (st.state === "ready" ? `${st.text}.` : st.text);
-  el.className = st.state === "error" ? "err" : "";
+  el.className = st.state === "error" ? "err" : (st.state === "running" ? "working" : "");
+  const bar = $("#prog");
+  if (st.state === "running") {
+    bar.classList.add("show", "busy"); bar.classList.toggle("indet", !st.frac);
+    $("#progFill").style.width = `${Math.round((st.frac || 0) * 100)}%`;
+  } else if (S.polling === null) { bar.classList.remove("show", "busy", "indet"); }
 }
 
 /* ---------- browse: the program's own folder browser (fast on network drives) */
@@ -1037,7 +1081,8 @@ $("#runBtn").addEventListener("click", async () => {
   try {
     await api("/api/run", {settings: {...S.settings, ...{day_from: $("#dayFrom").value, day_to: $("#dayTo").value}}});
     S.logLen = 0; $("#log").textContent = ""; $("#notes").innerHTML = ""; $("#noteCount").textContent = "";
-    $("#prog").classList.add("show"); $("#runBtn").textContent = "Matching…"; S.eta = null; $("#eta").textContent = "Estimating time left…";
+    $("#prog").classList.add("show", "busy"); $("#prog").classList.remove("indet"); $("#stage").className = "working";
+    $("#runBtn").textContent = "Matching…"; S.eta = null; $("#eta").textContent = "Estimating time left…";
     S.polling = setInterval(poll, 400); refreshUI();
   } catch (e) { st.className = "err"; st.textContent = e.message; }
 });
@@ -1057,7 +1102,7 @@ async function poll() {
   }
   S.eta = null; $("#eta").textContent = "";
   clearInterval(S.polling); S.polling = null;
-  $("#runBtn").textContent = "Match crowns"; $("#prog").classList.remove("show");
+  $("#runBtn").textContent = "Match crowns"; $("#prog").classList.remove("show", "busy", "indet"); $("#stage").classList.remove("working");
   $("#notes").innerHTML = j.notes.map(n => `<li>${esc(n)}</li>`).join("");
   $("#noteCount").textContent = j.notes.length ? `${j.notes.length} ${j.notes.length === 1 ? "note" : "notes"} on the STL files` : "";
   if (j.notes.length) $("#activity").classList.add("open");
@@ -1133,9 +1178,22 @@ window.addEventListener("resize", () => S.result && !S.manualZoom && fit(false))
 
 function renderOverlay() {
   const svg = $("#overlay"), parts = [];
+  // Focus: a blurred, darker copy of the photo covers everything except the selected / searched /
+  // grouped crowns and a margin around each (so it's easy to see where they are on the board)
+  const focus = S.result.crowns.filter(c => S.sel === c.det || (S.find && c.case === S.find) || (S.group !== null && groupOf(c) === S.group));
+  if (focus.length && S.settings.spotlight !== false) {
+    const W = S.result.image.w, H = S.result.image.h, mm = S.result.display_ppm || 2;
+    const holes = focus.map(c => {
+      const [x, y, w, h] = c.bbox, r = Math.max(w, h) / 2 + 9 * mm;  // ~9 mm of clear surroundings
+      return `<circle cx="${(x + w / 2).toFixed(1)}" cy="${(y + h / 2).toFixed(1)}" r="${r.toFixed(1)}" fill="url(#cmHole)"/>`;
+    }).join("");
+    parts.push(`<defs><radialGradient id="cmHole"><stop offset="0.72" stop-color="#000"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
+      <mask id="cmDim" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><rect width="${W}" height="${H}" fill="#fff"/>${holes}</mask></defs>
+      <image href="/api/image?dim=1&t=${encodeURIComponent(TOKEN)}&v=${S.result.run_dir ? encodeURIComponent(S.result.run_dir) : ""}" x="0" y="0" width="${W}" height="${H}" mask="url(#cmDim)" pointer-events="none" preserveAspectRatio="none"/>`);
+  }
   for (const c of S.result.crowns) {
     const s = statusOf(c), sel = S.sel === c.det, found = (!!S.find && c.case === S.find) || (S.group !== null && groupOf(c) === S.group);
-    const vis = inFilter(c) && (!S.find || c.case === S.find);
+    const vis = inFilter(c) && (!S.find || c.case === S.find) && (!focus.length || focus.includes(c));
     const pts = c.poly.map(p => p.join(",")).join(" ");
     parts.push(`<polygon class="halo${sel ? " sel" : ""}${found ? " found" : ""}${vis ? "" : " dim"}" points="${pts}"/>`);
     parts.push(`<polygon class="crown ${s}${sel ? " sel" : ""}${found ? " found" : ""}${vis ? "" : " dim"}" data-det="${c.det}" points="${pts}"/>`);
@@ -1157,7 +1215,12 @@ function renderNotice() {
   const el = $("#notice"), r = S.result;
   const none = r.crowns.filter(x => statusOf(x) === "none" && x.decision !== "none");
   const unused = r.files_without_crown || [];
+  const partial = incompleteCases();
+  const partHtml = partial.length ? `<b style="margin-top:8px" class="warncell">${partial.length} ${partial.length === 1 ? "case is" : "cases are"} missing a crown</b>
+    <details class="partial"${S.showPartial ? " open" : ""}><summary>Cases with several crowns where not all were found</summary>
+    <ul>${partial.map(([c, k]) => `<li><span class="pc">${esc(c)}</span>: ${k.found} of ${k.total} found${k.missing.length ? ` (not found: ${k.missing.map(esc).join(", ")})` : ""}</li>`).join("")}</ul></details>` : "";
   if (!none.length && !unused.length) {
+    if (partial.length) { el.hidden = false; el.className = "notice part"; el.innerHTML = partHtml; return; }
     el.hidden = false; el.className = "notice good";
     el.innerHTML = `<b>Every crown matched a file and every file found a crown.</b>`;
     return;
@@ -1168,10 +1231,12 @@ function renderNotice() {
     <p>No file from the chosen dates fits ${none.length === 1 ? "it" : "them"}. They're outlined in red. ${esc(r.range_note || "")}</p>`;
   if (unused.length) html += `<b style="margin-top:8px">${unused.length} ${unused.length === 1 ? "file wasn't" : "files weren't"} found on the board</b>
     <details class="unused"${S.showUnused ? " open" : ""}><summary>Show the files</summary><ul>${unused.map(f => `<li>${esc(f)}</li>`).join("")}</ul></details>`;
+  html += partHtml;
   if (none.length) html += `<button class="btn sm" type="button" id="showNone">${S.filter === "none" ? "Show all crowns" : "Show them"}</button>`;
   el.innerHTML = html;
   const b = $("#showNone"); if (b) b.onclick = () => { S.filter = S.filter === "none" ? "all" : "none"; refreshUI(); };
   const dl = el.querySelector("details.unused"); if (dl) dl.addEventListener("toggle", () => { S.showUnused = dl.open; });
+  const dp = el.querySelector("details.partial"); if (dp) dp.addEventListener("toggle", () => { S.showPartial = dp.open; });
 }
 
 /* ---------- case groups: the last three digits' first digit, 0xx ... 9xx */
@@ -1262,7 +1327,23 @@ function renderDetail() {
       ${c.decision !== "none" && s !== "none" ? `<button class="btn" type="button" data-none="1">No match</button>` : ""}</div>
     <p class="keys"><kbd>Enter</kbd> accepts the suggestion, <kbd>N</kbd> marks no match, <kbd>↑</kbd> <kbd>↓</kbd> move between crowns.</p>`;
 }
+function caseCount(c) {  // a case with several STL files has several crowns
+  const files = (S.result.case_files || {})[c] || null;
+  if (!files) return null;
+  const crowns = S.result.crowns.filter(x => x.case === c && statusOf(x) !== "none");
+  const used = new Set(crowns.map(x => x.file));
+  return {total: files.length, found: crowns.length, missing: files.filter(f => !used.has(f)), crowns};
+}
+function incompleteCases() {
+  return Object.keys(S.result.case_files || {}).map(c => [c, caseCount(c)]).filter(([c, k]) => k.found > 0 && k.found < k.total);
+}
 function sameCase(c) {
+  const k = c.case ? caseCount(c.case) : null;
+  if (k) {
+    const others = k.crowns.filter(x => x.det !== c.det).map(x => "#" + x.det);
+    return `<dt>Case crowns</dt><dd class="${k.found < k.total ? "warncell" : ""}">${k.found} of ${k.total} found on this board` +
+      (others.length ? ` (also ${others.join(", ")})` : "") + (k.missing.length ? `. Not found: ${k.missing.map(esc).join(", ")}` : "") + `</dd>`;
+  }
   const same = S.result.crowns.filter(x => x.case && x.case === c.case);
   return same.length > 1 ? `<dt>Same case</dt><dd>${same.length} crowns on this board: ${same.map(x => "#" + x.det).join(", ")}</dd>` : "";
 }
@@ -1353,8 +1434,11 @@ function findCase(text) {
   if (!hits.length) { msg.textContent = `Case ${S.find} isn't on this board.`; msg.className = "findmsg miss"; S.sel = null; refreshUI(); box.select(); return; }
   const pending = hits.filter(c => statusOf(c) === "review").length;
   msg.className = "findmsg hit";
+  const kc = caseCount(S.find);
   msg.textContent = `${hits.length === 1 ? "1 crown" : hits.length + " crowns"}: ${hits.map(c => "#" + c.det).join(", ")}` +
-    (pending ? (hits.length === 1 ? " (still to review)" : ` (${pending} still to review)`) : "");
+    (pending ? (hits.length === 1 ? " (still to review)" : ` (${pending} still to review)`) : "") +
+    (kc && kc.found < kc.total ? ` - this case has ${kc.total} crowns, ${kc.total - kc.found} not found` : "");
+  if (kc && kc.found < kc.total) msg.className = "findmsg miss";
   S.sel = hits[0].det; refreshUI();
   if (S.settings.auto_zoom) {
     const xs = hits.flatMap(c => [c.bbox[0], c.bbox[0] + c.bbox[2]]), ys = hits.flatMap(c => [c.bbox[1], c.bbox[1] + c.bbox[3]]);
@@ -1396,7 +1480,12 @@ $("#markersBtn").addEventListener("click", async () => {
           "Open folder", () => api("/api/open", {path: r.path.replace(/[\\/][^\\/]*$/, "")})); }
   catch (e) { toast(e.message); }
 });
+const CHANGELOG = [["2.1.0", ["Live mode copes with changes to the camera set-up (mat raised or lowered, camera moved): the size is now also fitted to the crowns themselves. After about four crowns the program uses the size at which the session's crowns fit their files best, and keeps adjusting it. With the marker at your 35 mm setting, the second training set now settles at the right size within six crowns.", "Live mode: bridges seen from one side need a clearer lead before they're confirmed automatically (a bridge without a file had slipped through).", "Photo mode: 'Spotlight the selection' under Advanced switches the blur-and-darken highlight on or off (on by default)."]], ["2.0.0", ["Always starts in Dark mode (patriot on July 4th still applies).", "Air horn: the final Confirm button for switching it off waits 10 seconds, with a countdown.", "Cases with several crowns (e.g. A1 1 1929662 and A1 2 1929662): the program counts them and warns when not all crowns of a case are found, in photo mode and in live mode.", "Photo mode: everything except the selected crowns and their immediate surroundings is blurred and darkened.", "Live mode, from the second training set: crowns already lying on the surface are now found (176 of 180 pictures instead of 64); the size correction now depends on how high each crown's outline sits above the surface, which helps a close camera.", "Live mode: the manual focus slider is gone; the camera auto-focuses and locks when it starts ('Auto-focus, then lock' stays).", "The output folder is now the Audit Trail Output Folder: it only receives a daily text file with everything shown under Activity, plus every decision. No other files are written there; camera photos are kept with the program's own data.", "The progress area under Match crowns / Start camera is larger and animated, and also shows STL preparation and camera start-up.", "STL check: when the dates or folders change, the previous check stops at once instead of running on alongside (the cause of it seeming stuck). A warning appears when the dates span more than three workdays or more than ~450 files.", "Help: shorter guide, 'Created by David de Jong', and this changelog."]], ["1.9.0", ["Camera start rebuilt: settings applied after the first picture, DirectShow first and Windows Media Foundation second, gives up after a minute with a message.", "The camera list never opens cameras (that could reset them); a refresh button next to it.", "Take photo with the camera: choose the camera, wait for its picture, no broken image.", "Phantom 'no file' outlines from the camera re-adjusting brightness or colour are gone.", "The picture indicator watches the marker ('Marker', 'Recalibrate') and lighting, and pulses when there's a problem.", "Patriot mode: air horn decoded in advance (no clipped start), an Air horn switch with three prompts to turn it off, forced on on July 4th.", "Starts in photo mode; browser-tab icon from the Catalis mark."]], ["1.8.0", ["Patriot mode: no blue tint or floating emojis; air horn on every button press and every identified crown; inches only.", "'Pan-Am Dental Lab' spelling.", "Scanner: a scan works wherever the cursor is (another field keeps its value).", "Live mode: cameras by name, background camera start, 'Remove confirmed files from the list' (off by default), Clear button, automatic tidying of overlapping outlines, one Calibrate button, picture indicator.", "Camera resolution, focus lock and sensitivity moved to Advanced.", "Photo mode: Take photo with the camera; overview and case groups at the top, the no-match notice at the bottom."]], ["1.7.0", ["Live mode rebuilt from the first training photos: empty-surface model, work surface found automatically, several crowns at once, turn-over combining both sides, size correction learned per station, focus controls.", "Skip and Ctrl+Z undo; the search bar hidden in live mode.", "Date range (from-to) with 'Usual dates', and a note when crowns have no file and the dates may be the reason.", "Patriot mode added."]], ["1.6.0", ["Live mode added: camera controls, live picture, answer panel with alternatives, process of elimination, flip for a second look.", "Light mode; transparent logo in both looks; several STL folders; results saved automatically; Advanced holds the output folder.", "Photo mode: click a row in Closest files to choose it, click a crown again to unselect it, no text selection on the photo."]], ["1.5.0", ["The program's own fast folder browser instead of the slow Windows dialog.", "Progress bar with a time-left estimate; the photo stays still unless 'Zoom to the selection' is on.", "Smarter confidence (stability of the whole board's matching): about three times as many crowns matched automatically.", "Large search bar in the header: scans replace the previous number, a click selects the whole number.", "Bright red outlines for crowns without a file."]], ["1.4.0", ["Case group buttons 0xx-9xx that highlight a group's crowns and show their last three digits.", "Default day: the previous workday; bridges accepted automatically when clearly ahead; glare stripes trimmed from outlines."]], ["1.3.0", ["First version tested on a real board photo and real STL files.", "The board is measured from the markers; textured boards detected automatically; scale checked against the STL files; much faster matching.", "Workdays only; Milled Cases as the default folder; shade matching off by default.", "Notice for crowns without a matching file and files without a crown; possible second copies noted.", "STL files prepared in the background on several cores; metric/imperial; '?' help; an older running copy is closed automatically."]], ["1.0 - 1.2", ["The first versions: matching crowns in one board photo to their STL files by outline, printed corner markers, review screen with closest cases, case search with a barcode scanner.", "Windows program built with PyInstaller, also on GitHub's build service.", "Oqcam API replaced by reading nesting-report PDFs (now an experimental option); shade matching made experimental; one STL folder with a day selection; crowns may lie any way up.", "Dark interface in the Catalis style, bold text, Catalis logo."]]];
 $("#helpBtn").addEventListener("click", () => $("#helpDlg").showModal());
+$("#changelogBtn").addEventListener("click", () => {
+  $("#changelog").innerHTML = CHANGELOG.map(([v, items]) => `<h3>Version ${esc(v)}</h3><ul>${items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>`).join("");
+  $("#changelogDlg").showModal();
+});
 $("#actHead").addEventListener("click", () => $("#activity").classList.toggle("open"));
 
 /* ---------- drop a photo on the viewer */
@@ -1518,18 +1607,10 @@ $("#health").addEventListener("click", () => {
   $("#healthDlg").showModal();
 });
 $("#live_eliminate").addEventListener("change", () => { if (S.camOn) api("/api/live/options", {eliminate: $("#live_eliminate").checked}).catch(() => {}); });
-let focusTimer;
-$("#live_focus").addEventListener("input", () => {
-  $("#focusVal").textContent = `${$("#live_focus").value}%`;
-  $("#live_focus").style.setProperty("--pct", `${$("#live_focus").value}%`);
-  clearTimeout(focusTimer);
-  if (S.camOn) focusTimer = setTimeout(() => api("/api/live/focus", {focus: +$("#live_focus").value}).catch(e => toast(e.message)), 150);
-});
 $("#camAF").addEventListener("click", async () => {
   const b = $("#camAF"); b.disabled = true; b.textContent = "Focusing…";
   try { const r = await api("/api/live/autofocus", {});
-    if (r.focus !== null && r.focus !== undefined) { $("#live_focus").value = Math.round(r.focus); $("#live_focus").dispatchEvent(new Event("input")); toast(`Focus locked at ${Math.round(r.focus)}%.`); }
-    else toast("Focus locked. This camera doesn't report its focus value, so the slider stays where it was."); }
+    toast("Focused and locked."); }
   catch (e) { toast(e.message); } finally { b.disabled = false; b.textContent = "Auto-focus, then lock"; }
 });
 $("#camSet").addEventListener("click", () => api("/api/live/camera_settings", {}).catch(e => toast(e.message)));
@@ -1551,12 +1632,17 @@ function renderLive(st) {
   const e = sel || cur;
   chip.textContent = st.status || "";
   chip.className = "livechip " + (cur ? (cur.status || "") : "");
-  if (!(st.running && st.status === "Starting the camera")) $("#camLine").textContent = st.px_per_mm ? `Scale: ${st.px_per_mm} px/mm${st.ms ? ` · ${st.ms} ms per look` : ""}${st.surface_learned ? "" : " · learning the empty surface"}` : "Not calibrated yet: put a printed marker in view.";
+  if (!(st.running && st.status === "Starting the camera")) $("#camLine").textContent = st.px_per_mm ? `Scale: ${st.px_per_mm} px/mm${st.ms ? ` · ${st.ms} ms per look` : ""}${st.surface_learned ? "" : " · learning the empty surface"}${st.size_crowns >= 4 ? ` · size fitted from ${st.size_crowns} crowns` : ` · fitting the size (${st.size_crowns || 0} of 4 crowns)`}` : "Not calibrated yet: put a printed marker in view.";
   const h = st.health || {word: "Starting", level: "off"};
   const starting = st.running && st.status === "Starting the camera";
   const hb = $("#health"); hb.className = "health " + (st.running && !starting ? (h.level || "ok") : (st.error ? "alert" : "off"));
   $("#healthWord").textContent = starting ? "Starting" : (st.running ? h.word : (st.error ? "Camera problem" : "Camera off"));
-  if (starting) $("#camLine").textContent = st.hint || "Opening the camera…";
+  if (starting) {
+    $("#camLine").textContent = "";
+    $("#stage").textContent = st.hint || "Opening the camera…"; $("#stage").className = "working";
+    $("#prog").classList.add("show", "busy", "indet");
+  } else if (S.wasStarting) { $("#prog").classList.remove("show", "busy", "indet"); $("#stage").className = ""; if (S.prep) showPrep(S.prep); }
+  S.wasStarting = starting;
   if (st.error && S.camOn) { S.camOn = false; $("#camBtn").textContent = "Start camera"; $("#liveView").classList.remove("on"); toast(st.error); }
   $("#ansGuide").textContent = (st.eliminate ? "Take the crown away to confirm it. " : "") + "Turn orange outlines upside down to get a more accurate match.";
   if ((st.identified || 0) > (S.lastIdentified || 0)) { if (S.lastIdentified !== undefined) airhorn(); }
@@ -1564,7 +1650,7 @@ function renderLive(st) {
   const ans = $("#answer");
   if (!e) {
     ans.className = "answer"; $("#ansLbl").textContent = st.running ? "Waiting for a crown" : "Camera off";
-    $("#ansCase").textContent = "–"; $("#ansRow").textContent = ""; $("#ansHint").textContent = st.hint || "Place one crown under the camera.";
+    $("#ansCase").textContent = "–"; $("#ansRow").textContent = ""; $("#ansMulti").textContent = ""; $("#ansHint").textContent = st.hint || "Place one crown under the camera.";
     $("#ansAlts").innerHTML = ""; $("#ansOk").disabled = true;
   } else {
     const status = e.decision === "confirmed" || e.decision === "auto" ? "ok" : (e.status || "none");
@@ -1573,6 +1659,9 @@ function renderLive(st) {
       ({ok: "Matched", review: "Check this one", none: "No matching STL file"}[e.status] || "");
     $("#ansCase").textContent = e.case || "No file";
     $("#ansRow").textContent = e.case ? `Row ${e.case[e.case.length - 3]}xx` : "";
+    const cc = e.case_count;
+    $("#ansMulti").textContent = cc ? `This case has ${cc.total} crowns: ${cc.seen} seen so far` + (cc.seen < cc.total ? ` - ${cc.total - cc.seen} still to come` : " - all here") : "";
+    $("#ansMulti").className = "ansmulti" + (cc && cc.seen < cc.total ? " warncell" : "");
     if (st.on_surface > 1 && !sel) $("#ansLbl").textContent += ` · ${st.on_surface} crowns on the surface`;
     $("#ansHint").textContent = sel ? "Pick the right case below." : (st.hint || "");
     $("#ansAlts").innerHTML = (e.alts || []).filter(a => a.file !== e.file || e.status !== "ok").slice(0, 4).map(a =>
@@ -1582,7 +1671,7 @@ function renderLive(st) {
   $("#liveStats").innerHTML = `<div><b>${st.confirmed ?? 0}</b><span>confirmed</span></div><div><b>${st.on_surface ?? 0}</b><span>on the surface</span></div>`
     + `<div><b>${st.eliminate ? (st.files_left ?? 0) : (st.files_total ?? 0)}</b><span>${st.eliminate ? `of ${st.files_total ?? 0} files left` : "STL files"}</span></div>`;
   $("#recent").innerHTML = (st.entries || []).map(x => `<li data-entry="${x.id}" style="cursor:pointer" title="Select this crown to correct it">
-    <span class="t">${esc(x.t)}</span><span class="c">${esc(x.case || "no file")}</span><span class="d ${x.decision || ""}">${DEC[x.decision] || "on camera"}</span></li>`).join("");
+    <span class="t">${esc(x.t)}</span><span class="c">${esc(x.case || "no file")}${x.case_count ? ` <small class="${x.case_count.seen < x.case_count.total ? "warncell" : ""}">${x.case_count.seen}/${x.case_count.total}</small>` : ""}</span><span class="d ${x.decision || ""}">${DEC[x.decision] || "on camera"}</span></li>`).join("");
   if (st.source_done && S.camOn && !S.doneShown) { S.doneShown = true; toast("All test pictures have been shown."); }
 }
 $("#recent").addEventListener("click", e => { const li = e.target.closest("li[data-entry]"); if (!li) return; S.liveSel = S.liveSel === +li.dataset.entry ? null : +li.dataset.entry; if (S.liveState) renderLive(S.liveState); });

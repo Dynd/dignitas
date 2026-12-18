@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "1.9.0"  # the interface checks it carries the same number
+VERSION = "2.1.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -93,8 +93,8 @@ DEFAULTS = {
     "photo": "", "stl_dirs": [DEFAULT_STL_DIR], "reports_dir": "",
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
-    "units": "mm", "board_auto": True, "auto_zoom": False, "theme": "dark", "mode": "static", "horn": True,
-    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_scale": 0.97, "live_eliminate": False,
+    "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
+    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": False,
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
 }
@@ -145,6 +145,14 @@ def date_range(cfg_or_body):
     except ValueError:
         raise RuntimeError("Choose the dates for the STL files.") from None
     return min(a, b), max(a, b)
+
+
+def case_files(lib):
+    """Files per case: a case with several crowns has one STL per crown (e.g. A1 1 ... / A1 2 ...)."""
+    out = {}
+    for c in lib:
+        out.setdefault(c.case, []).append(c.file)
+    return {k: sorted(v) for k, v in out.items()}
 
 
 def range_key(a, b):
@@ -272,6 +280,28 @@ def list_dir(path, want_files, limit=600):
 
 
 # ---------------------------------------------------------------- matching job
+class Audit:
+    """The audit trail: every line shown under Activity (plus each decision) is also written,
+    with date and time, to "Crown Matcher audit trail YYYY-MM-DD.txt" in the Audit Trail Output
+    Folder. That is all the program writes there."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    def write(self, text):
+        try:
+            folder = Path(str(load_settings().get("out_dir") or DEFAULTS["out_dir"]).strip().strip('"'))
+            folder.mkdir(parents=True, exist_ok=True)
+            now = datetime.now()
+            with self.lock, open(folder / f"Crown Matcher audit trail {now:%Y-%m-%d}.txt", "a", encoding="utf-8") as fh:
+                fh.write(f"{now:%Y-%m-%d %H:%M:%S}  {text}\n")
+        except OSError:
+            pass  # a missing network drive must never stop the program
+
+
+AUDIT = Audit()
+
+
 class Job:
     def __init__(self):
         self.lock = threading.Lock()
@@ -294,6 +324,8 @@ class Job:
                 self.progress = float(progress)
             if line:
                 self.log.append(f"{datetime.now():%H:%M:%S}  {line}")
+        if line:
+            AUDIT.write(line)
 
 
 JOB = Job()
@@ -366,11 +398,13 @@ class Prep:
         self.lock = threading.Lock()
         self.key, self.thread = None, None
         self.state, self.text, self.files, self.lib, self.error = "idle", "", [], None, None
-        self.frac = 0.0
+        self.frac, self.warning = 0.0, ""
+        self.listings = {}  # folder -> (folder date, listing) so an unchanged folder isn't read again
 
     def status(self):
         with self.lock:
-            return {"state": self.state, "text": self.text, "count": len(self.files), "error": self.error}
+            return {"state": self.state, "text": self.text, "count": len(self.files), "error": self.error,
+                    "frac": round(self.frac, 3), "warning": self.warning}
 
     def start(self, stl_dirs, days):
         key = (tuple(str(d) for d in stl_dirs), str(days))
@@ -378,7 +412,7 @@ class Prep:
             if self.key == key and self.state in ("running", "ready"):
                 return
             self.key, self.state, self.text, self.files, self.lib, self.error = key, "running", "Looking for STL files", [], None, None
-            self.frac = 0.0
+            self.frac, self.warning = 0.0, ""
         t = threading.Thread(target=self._work, args=(key,), daemon=True)
         self.thread = t
         t.start()
@@ -390,20 +424,34 @@ class Prep:
                     setattr(self, k, v)
 
     def _work(self, key):
+        """List only the files in the chosen dates and prepare those. If the dates or folders
+        change meanwhile, this work stops at once (it used to carry on alongside the new one,
+        which is what made the STL check seem stuck)."""
         stl_dirs, days = key
+        gone = lambda: self.key != key
         try:
             d, d_to = (date.fromisoformat(x) for x in days.split(".."))
-            files, total_seen = [], 0
+            workdays = sum(1 for k in range((d_to - d).days + 1) if (d + timedelta(days=k)).weekday() < 5)
+            if workdays > 3:  # an average day has up to ~200 STL files
+                self._say(key, warning=f"These dates span {workdays} workdays (perhaps {workdays * 100}-{workdays * 200} STL files); "
+                                       "getting them ready will take longer than usual.")
+            files = []
             for folder in stl_dirs:
                 if not Path(folder).is_dir():
                     raise RuntimeError(f"STL folder not found: {folder}")
-                files += cm.list_stl_files(folder, d, day_to=d_to, progress=lambda seen, n: self._say(
-                    key, text=f"Looking for STL files: {total_seen + seen:,} checked, {len(files) + n} from these days"))
+                found = cm.list_stl_files(folder, d, day_to=d_to, cancelled=gone, progress=lambda seen, n: self._say(
+                    key, text=f"Looking for STL files: {seen:,} names checked, {len(files) + n} in these dates"))
+                files += found
             files = sorted(set(files))
-            self._say(key, files=files, text=f"Preparing {len(files)} STL files")
-            lib = cm.build_library(stl_dirs[0], cache_dir=CACHE_DIR, files=files, progress=lambda k, n: self._say(
+            if len(files) > 450:
+                self._say(key, warning=f"{len(files)} STL files fall in these dates - more than usual (up to ~200 a day), "
+                                       "so getting them ready will take a while. Narrow the dates if you can.")
+            self._say(key, files=files, text=f"Preparing {len(files)} STL files", frac=0.0)
+            lib = cm.build_library(stl_dirs[0], cache_dir=CACHE_DIR, files=files, cancelled=gone, progress=lambda k, n: self._say(
                 key, text=f"Preparing STL files {k} of {n}", frac=k / max(n, 1)))
-            self._say(key, lib=lib, state="ready", text=f"{len(files)} STL files ready")
+            self._say(key, lib=lib, state="ready", text=f"{len(files)} STL files ready", frac=1.0)
+        except cm.Cancelled:
+            return  # replaced by newer dates or folders
         except Exception as e:
             self._say(key, state="error", error=str(e), text=str(e))
 
@@ -444,8 +492,8 @@ class LiveControl:
                                   log=lambda m: JOB.say(line=m))
             if cfg.get("live_px_per_mm"):
                 sess.px_per_mm = float(cfg["live_px_per_mm"])
-            if cfg.get("live_scale"):
-                sess.scale_corr = float(cfg["live_scale"])  # what this station learned last time
+            if cfg.get("live_c0"):
+                sess.scale_corr = float(cfg["live_c0"])  # what this station learned last time
             sess.eliminate = bool(cfg.get("live_eliminate", False))
             sess.set_limits(*thresholds(cfg["sensitivity"]))
             self.sess = sess
@@ -477,7 +525,7 @@ class LiveControl:
             if self.sess is not None:
                 self.sess.stop()
                 st = load_settings()  # keep the size correction this station has learned
-                st["live_scale"] = round(self.sess.scale_corr, 4)
+                st["live_c0"] = round(self.sess.scale_corr, 4)
                 st["v"] = SETTINGS_VERSION
                 save_json(SETTINGS_FILE, {k: st[k] for k in list(DEFAULTS) + ["v"] if k in st})
 
@@ -527,7 +575,7 @@ class CameraForPhoto:
         if f is None:
             raise RuntimeError("No camera picture yet - give it a moment.")
         cfg = dict(load_settings(), **(body.get("settings") or {}))
-        folder = Path(str(cfg["out_dir"]).strip().strip('"')) / "Camera photos"
+        folder = DATA_DIR / "Camera photos"  # kept with the program's own data, not in the audit folder
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{datetime.now():%Y-%m-%d %H%M%S}.jpg"
         cm.imwrite(path, f, 95)
@@ -602,8 +650,9 @@ def _run(job, cfg):
     d_from, d_to = date_range(cfg)
     day = range_key(d_from, d_to)
     span = f"{d_from:%a %b %d}" if d_from == d_to else f"{d_from:%a %b %d} - {d_to:%a %b %d}"
-    run_dir = out_root / datetime.now().strftime("%Y-%m-%d %H%M%S")
+    run_dir = DATA_DIR / "work" / datetime.now().strftime("%Y-%m-%d %H%M%S")  # scratch space only
     run_dir.mkdir(parents=True, exist_ok=True)
+    job.say(line=f"Photo mode: matching {Path(photo).name} against STL files from {span}")
 
     # 1. candidate files (usually already prepared in the background)
     prep_ready = PREP.status()["state"] == "ready" and PREP.key == (tuple(stl_dirs), str(day))
@@ -636,7 +685,7 @@ def _run(job, cfg):
         lib = cm.build_library(batch_dir, cache_dir=CACHE_DIR)
     if not lib:
         raise RuntimeError("None of those STL files has a 7-digit case number in its name.")
-    lib = [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks))
+    lib = [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks), list(c.heights))
            for c in lib]  # private copy: outlines get prepared for this photo
     cases = len({c.case for c in lib})
     job.say(line=f"{len(lib)} candidate files, {cases} cases")
@@ -693,15 +742,23 @@ def _run(job, cfg):
         crowns.append(dict(r, poly=np.round(poly, 1).tolist(), bbox=[x * scale, y * scale, w * scale, h * scale],
                            area_mm2=round(d.shape.area, 1), looks_like=looks.get(d.idx, ""), decision=None))
     with job.lock:
-        job.ctx = dict(rect=rect, dets=dets, rows=rows, lib=lib, run_dir=run_dir, jpg=jpg, limits=(ok_diff, ok_margin))
+        dim = cv2.GaussianBlur(disp, (0, 0), max(2.0, disp.shape[1] / 700)) * 0.42
+        jpg_dim = cv2.imencode(".jpg", dim.astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+        job.ctx = dict(rect=rect, dets=dets, rows=rows, lib=lib, run_dir=run_dir, jpg=jpg, jpg_dim=jpg_dim, limits=(ok_diff, ok_margin))
         job.result = dict(mode="shape", crowns=crowns, image={"w": disp.shape[1], "h": disp.shape[0]},
                           run_dir=str(run_dir), photo=str(photo), candidates=len(lib), cases=cases, span=span,
                           files_without_crown=info["files_without_crown"], scale=info["scale"],
+                          case_files={c: fs for c, fs in case_files(lib).items() if len(fs) > 1},
                           range_note=range_note(d_from, d_to),
-                          textured=info.get("textured"), thresholds={"diff": ok_diff, "margin": ok_margin})
+                          textured=info.get("textured"), thresholds={"diff": ok_diff, "margin": ok_margin},
+                          display_ppm=round(cm.PPM * scale, 3))
         job.version += 1
-    export(ok_diff, ok_margin)  # matches.csv, annotated.jpg and sort_list.csv, saved straight away
-    job.say(line=f"Saved to {run_dir}")
+    tally = {k: sum(1 for r in rows if r["status"] == k) for k in ("OK", "REVIEW", "UNMATCHED")}
+    job.say(line=f"Photo mode: {len(dets)} crowns - {tally['OK']} matched, {tally['REVIEW']} to review, "
+                 f"{tally['UNMATCHED']} without a matching file")
+    for r in rows:
+        if r["status"] == "OK":
+            job.say(line=f"  crown #{r['det']}: {r['case']} ({r['file']}) matched automatically")
 
 
 def apply_decision(det, cand):
@@ -722,6 +779,7 @@ def apply_decision(det, cand):
         row.update(upd)
         crown.update(upd)
         crown["decision"] = "none" if cand is None else "confirmed"
+        JOB.say(line=f"Photo mode: crown #{det} " + ("marked as no match" if cand is None else f"confirmed as {upd['case']} ({upd['file']})"))
         return crown
     raise RuntimeError(f"Crown {det} is not in the results.")
 
@@ -811,7 +869,7 @@ class Handler(BaseHTTPRequestHandler):
                 # default day: the previous workday - crowns out of the oven today were designed
                 # and milled the workday before (and the one before that)
                 d0, d1 = cm.default_range()
-                return self._send(200, dict(load_settings(), mode="static", day_from=str(d0), day_to=str(d1),
+                return self._send(200, dict(load_settings(), mode="static", theme="dark", day_from=str(d0), day_to=str(d1),
                                             today=str(date.today()), version=VERSION))
             if u.path == "/api/job":
                 since = int(q.get("since", 0))
@@ -873,7 +931,8 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 return
             if u.path == "/api/image":
-                return self._send(200, JOB.ctx.get("jpg", b""), "image/jpeg") if JOB.ctx else self._send(404, {})
+                key = "jpg_dim" if q.get("dim") == "1" else "jpg"
+                return self._send(200, JOB.ctx.get(key, b""), "image/jpeg") if JOB.ctx else self._send(404, {})
             if u.path == "/api/listdir":
                 return self._send(200, list_dir(q.get("path", ""), q.get("files") == "1"))
             if u.path == "/api/places":
@@ -988,7 +1047,7 @@ class Handler(BaseHTTPRequestHandler):
                 out = apply_decision(int(body["det"]), body.get("cand"))
                 if body.get("ok_diff") is not None:
                     JOB.ctx["limits"] = (float(body["ok_diff"]), float(body["ok_margin"]))
-                threading.Thread(target=lambda: export(*JOB.ctx["limits"]), daemon=True).start()  # keep files current
+
                 return self._send(200, out)
             if u.path == "/api/export":
                 return self._send(200, export(float(body["ok_diff"]), float(body["ok_margin"])))

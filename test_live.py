@@ -62,7 +62,8 @@ def main():
     for name in sorted(imgs):
         by_case.setdefault(name.split(" ")[0].split(".")[0], []).append(name)
     # the empty surface: per-pixel median of all pictures (crowns lie in different places)
-    empty = cv2.cvtColor(np.median(np.stack([cv2.cvtColor(i, cv2.COLOR_BGR2LAB) for i in imgs.values()]), axis=0)
+    sample = list(imgs.values())[::max(1, len(imgs) // 15)][:15]  # a median of up to 15 pictures is plenty (and fits in memory)
+    empty = cv2.cvtColor(np.median(np.stack([cv2.cvtColor(i, cv2.COLOR_BGR2LAB) for i in sample]), axis=0)
                          .astype(np.uint8), cv2.COLOR_LAB2BGR)
     seq = [(empty, 2.0)]
     for case, names in by_case.items():

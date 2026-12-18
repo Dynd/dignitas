@@ -18,7 +18,7 @@ Switch **Live** on in the top bar. The screen changes for working with a fixed c
 
 1. Plug in the camera by USB and choose it under **Camera → Source**; cameras are listed by name, without opening them. If the list looks wrong (after plugging a camera in or out), press the round-arrow button next to it. Press **Start camera**. A 4K camera can take a while to deliver its first picture; the program tries DirectShow first, then Windows Media Foundation, and gives up after a minute with a message instead of hanging.
 2. Keep one printed marker in a corner of the view, clear the surface and press **Calibrate**: it reads the scale from the marker and learns what the empty surface looks like. Enter the marker's measured size under Advanced → Printed marker.
-3. Set the focus with the **Focus** slider or **Auto-focus, then lock**. If the camera ignores the slider, **Camera settings…** opens the driver's own focus control.
+3. Focus: the camera focuses by itself when it starts, then locks focus and exposure. Press **Auto-focus, then lock** to refocus (for example after changing the camera height). **Camera settings…** opens the driver's own controls.
 4. The word under Calibrate says how the picture looks for matching ("Good", or e.g. "Too bright", "Blurry", "Too far", "Lighting", "Marker" when the marker isn't visible, "Recalibrate" when the marker looks a different size because the camera moved). It only turns orange or red, and pulses slowly, when something really gets in the way; it never stops anything. Click it for what to do.
 
 Under Advanced (live mode): **Camera resolution**, **Lock focus and exposure** (on by default) and **Remove confirmed files from the list** (off by default: STL files always stay available, even after their crown was taken away).
@@ -34,7 +34,9 @@ Under Advanced (live mode): **Camera resolution**, **Lock focus and exposure** (
 4. **Clear** (C) wipes the live view and looks at the surface afresh. The program also tidies up by itself: outlines that overlap are reduced to the newest, the view is looked at again every few seconds, and if many unexplained shapes pile up at once it starts over.
 5. No two crowns on the surface are given the same file.
 
-Every live session is saved as a list in the output folder's `Live sessions` folder.
+Every live crown (identified, confirmed, taken away, cleared) is recorded in the audit trail.
+
+**Size.** The marker gives the first estimate of the scale. Because set-ups vary (the mat raised or lowered, the camera moved, crowns standing above the marker's level), the program also fits the size to the crowns themselves: after about four crowns it uses the size at which the session's crowns fit their STL files best, keeps adjusting it as more crowns come, and remembers it for the station. The line under the camera controls shows "size fitted from N crowns".
 
 **How it sees crowns.** A crown is whatever is new and brighter or differently coloured on the work surface, compared with the learned empty surface. That works with any surface colour and lighting, and ignores shadows, hands and anything off the surface (the program finds the smooth work area by itself, so a carbon-fibre desk edge or the camera stand is left out). Crowns stand a few millimetres above the marker, so the camera sees them about 3 % too large; the program corrects for this, keeps refining the correction from each confirmed crown, and remembers it for the station.
 
@@ -42,7 +44,7 @@ Every live session is saved as a list in the output folder's `Live sessions` fol
 
 `python test_live.py <STL folder> <folder with camera pictures> --marker-outline 35` replays camera pictures named after their case (e.g. `1927396 (1).jpg`, `1927396 (2).jpg`) as a live session and reports the results.
 
-The program always starts in photo mode.
+The program always starts in photo mode, in the dark look. See `CHANGELOG.md` (or ? → Changelog in the program) for what changed in each version.
 
 ## Settings
 
@@ -51,13 +53,13 @@ The program always starts in photo mode.
 - **Photo.** The photo of the board, or a folder (its newest photo is used). You can also drag a photo onto the viewer, or press **Take photo with the camera…**: choose the camera, wait for its picture and take the photo (saved in the output folder under Camera photos).
 - **STL files.** One or more folders (default `Z:\Core Files Alpha\Milled Cases`); **+ Add folder** adds another.
 - **Dates.** From and to. The usual dates are yesterday's workday and the workday before (on a Monday: Thursday and Friday), because the crowns coming out of the oven were designed and milled then; **Usual dates** goes back to them. Only STL files saved in that range are read. When a crown has no matching file, the notice says whether the dates differ from the usual ones (so its file may be outside them) or suggests widening them.
-- **Output folder** is under Advanced. Results are saved automatically: each photo gets a dated folder (match list, labelled photo, sort list, updated after every decision); each live session gets a list.
+- **Audit Trail Output Folder** (under Advanced): the program writes one text file per day there, "Crown Matcher audit trail YYYY-MM-DD.txt", with everything shown under Activity plus every decision (runs, automatic matches, confirmations, live crowns, clears). Nothing else is written there; photos taken with the camera are kept with the program's own data.
 
 **Sensitivity** (under Advanced, both modes). Strict sends more crowns to review; lenient accepts more automatically. Moving it after a run re-sorts the results instantly.
 
 **Advanced**
 
-- **Appearance:** dark (default), light, or patriot (flag stripes, a flag and an eagle, and an air horn on every button press and every crown identified; inches only while it's on). Patriot mode is switched on automatically on July 4th. Its **Air horn** switch turns the horn back on with one click; turning it off takes three confirmations.
+- **Appearance:** dark (default), light, or patriot (flag stripes, a flag and an eagle, and an air horn on every button press and every crown identified; inches only while it's on). Patriot mode is switched on automatically on July 4th. Its **Air horn** switch turns the horn back on with one click; turning it off takes three confirmations, and the last Confirm button only becomes available after a 10-second countdown.
 - **Units:** metric (mm) or imperial (in), for every length shown and entered.
 - **Printed marker:** what one printed marker measures across its dashed outline (38 mm / 1.50 in at true size). If your printer shrank the sheet, enter what you measure. The program also checks the scale against the STL files and corrects it if it's clearly off.
 - **Measure the board from the markers** (on by default): no need to measure the board or place the markers precisely.
@@ -76,13 +78,26 @@ The program always starts in photo mode.
 
 Each file is its own candidate. Mixing up two crowns of the same case doesn't count against a match's confidence, because both go to the same case. Files without a 7-digit number are skipped.
 
+## Cases with several crowns
+
+A case can have several crowns, one STL file each, e.g. `A1 1 1929662.stl` and `A1 2 1929662.stl`. The program treats each file as its own crown but knows they belong together: mixing up two crowns of one case doesn't count against a match, and it warns when a case has several files but not all of its crowns were found:
+
+- **Photo mode:** the notice at the bottom right lists the cases that are missing a crown and which file wasn't found; a selected crown shows "2 of 3 found on this board" and the missing file; searching a case says how many of its crowns are missing.
+- **Live mode:** the answer says "This case has 2 crowns: 1 seen so far", and Recent crowns shows 1/2.
+
+## Selecting crowns in photo mode
+
+When crowns are selected, searched or shown as a case group, everything else on the photo is blurred and darkened, except a margin of about 9 mm around each selected crown, so they stand out but you can still see where they lie on the board. This spotlight can be switched off under Advanced → Spotlight the selection.
+
 ## Reading only the chosen dates
 
-The STL folder holds thousands of files, so the program reads only those dated within the chosen range:
+The STL folder holds thousands of files, so the program reads only those dated within the chosen range (it has to see the folder's list of names and dates, but it never opens a file outside the range):
 
 - It goes by each file's "date modified". Moving a file between folders keeps that date.
 - It lists the folder's file names and dates without opening any file. Only the files in the window are read.
 - A subfolder that hasn't changed since before the window can't hold files from those days, so it isn't entered.
+
+If the dates or folders change while files are being prepared, the earlier preparation stops at once, so several checks never pile up. A warning appears under the dates when they span more than three workdays or more than about 450 files (an average day has up to ~200).
 
 Each STL is processed once. Its outlines are remembered by name, size and date, so later runs reuse them.
 
@@ -136,11 +151,7 @@ Click a crown or a row to zoom to it and see its closest cases. The panel also s
 | ↑ ↓ | Move between crowns |
 | F | Fit the photo |
 
-Results are saved to the run folder automatically, and again after every decision:
-
-- `matches.csv`: one row per crown.
-- `annotated.jpg`: the photo with final labels.
-- `sort_list.csv`: one line per case, listing all of its crowns.
+Every run and decision is recorded in the audit trail (see Settings → Audit Trail Output Folder).
 
 ## Nesting reports (experimental)
 

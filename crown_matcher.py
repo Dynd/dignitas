@@ -259,11 +259,12 @@ class Candidate:
     part_id: str = ""
     poses: list = field(default_factory=list)  # list of (prob, Shape)
     masks: list = field(default_factory=list)  # raw outlines at PPM, one per pose
+    heights: list = field(default_factory=list)  # outline height above the surface (mm), one per pose
 
 
 def _cache_key(path):
     st = Path(path).stat()
-    return hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v3".encode()).hexdigest()[:16]
+    return hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v4".encode()).hexdigest()[:16]
 
 
 def _cached(path, cache_dir):
@@ -273,22 +274,39 @@ def _cached(path, cache_dir):
         return False
 
 
+def outline_height(tris_rot):
+    """How high above the surface the outline of a resting crown is (mm): the outline seen from
+    above is made by the widest part of the crown, in every direction. A camera close above sees
+    a higher outline a little larger (it's nearer the lens)."""
+    v = tris_rot.reshape(-1, 3)
+    z0 = v[:, 2].min()
+    c = v[:, :2].mean(0)
+    ang = np.arctan2(v[:, 1] - c[1], v[:, 0] - c[0])
+    r = np.hypot(v[:, 0] - c[0], v[:, 1] - c[1])
+    bins = ((ang + np.pi) / (2 * np.pi) * 90).astype(int) % 90
+    order = np.lexsort((r, bins))  # within each direction, the farthest point comes last
+    last = np.r_[np.flatnonzero(np.diff(bins[order])), len(order) - 1]
+    return float(np.median(v[order[last], 2] - z0))
+
+
 def _silhouettes(path, cache_dir):
-    """Outlines of every resting pose, cached by file name, size and date. A moved file keeps all
-    three, so moving it between folders doesn't cost a re-read."""
+    """Outlines (and outline heights) of every resting pose, cached by file name, size and date.
+    A moved file keeps all three, so moving it between folders doesn't cost a re-read."""
     key = _cache_key(path)
     cpath = cache_dir / f"{key}.npz"
     if cpath.exists():
         z = np.load(cpath, allow_pickle=True)
-        return list(z["masks"]), list(z["probs"])
+        heights = list(z["heights"]) if "heights" in z else [3.0] * len(z["probs"])
+        return list(z["masks"]), list(z["probs"]), heights
     tris = load_stl(path)
     poses = stable_poses(tris)
     masks = [render_silhouette(tris @ R.T) for _, R in poses]
+    heights = [outline_height(tris @ R.T) for _, R in poses]
     probs = [pr for pr, _ in poses]
     arr = np.empty(len(masks), dtype=object)
     arr[:] = masks
-    np.savez_compressed(cpath, masks=arr, probs=np.array(probs))
-    return masks, probs
+    np.savez_compressed(cpath, masks=arr, probs=np.array(probs), heights=np.array(heights))
+    return masks, probs, heights
 
 
 def previous_workday(day):
@@ -325,7 +343,11 @@ def day_window(day, day_to=None):
     return _dt.datetime.combine(a, _dt.time.min), _dt.datetime.combine(b + _dt.timedelta(days=1), _dt.time.min)
 
 
-def list_stl_files(folder, day, progress=None, day_to=None):
+class Cancelled(Exception):
+    """A newer request replaced this one (e.g. the dates were changed)."""
+
+
+def list_stl_files(folder, day, progress=None, day_to=None, cancelled=lambda: False):
     """STL files saved within day_window(day) (by file date), found without opening any file.
     Subfolders are searched, but a subfolder that hasn't changed since before the window can't
     have received those files, so it isn't entered - this keeps a folder with thousands of
@@ -342,8 +364,11 @@ def list_stl_files(folder, day, progress=None, day_to=None):
         with it:
             for e in it:
                 seen += 1
-                if progress and seen % 2000 == 0:
-                    progress(seen, len(found))
+                if seen % 2000 == 0:
+                    if cancelled():
+                        raise Cancelled()
+                    if progress:
+                        progress(seen, len(found))
                 try:
                     if e.is_dir(follow_symlinks=False):
                         if e.stat(follow_symlinks=False).st_mtime >= start and not e.name.startswith((".", "$")):
@@ -381,7 +406,7 @@ def open_masks(lib, open_mm=0.0, ppm=PPM):
     return lib
 
 
-def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files=None, workers=None):
+def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files=None, workers=None, cancelled=lambda: False):
     """Candidates for one oven run: `files` if given (the day window), else a batch.json in
     stl_dir (one candidate per part listed in the nesting reports, shade taken from the puck,
     STL paths may be absolute), else every *.stl in stl_dir."""
@@ -421,6 +446,8 @@ def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files
     done = 0
     todo = []
     for k, (path, _) in enumerate(jobs):
+        if k % 50 == 0 and cancelled():
+            raise Cancelled()
         if _cached(path, cache_dir):
             results[k] = _silhouette_job(jobs[k])
             done += 1
@@ -431,18 +458,28 @@ def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files
     if todo and workers > 1 and len(todo) > 2:
         try:
             from concurrent.futures import ProcessPoolExecutor, as_completed
-            with ProcessPoolExecutor(max_workers=min(workers, len(todo))) as ex:
+            ex = ProcessPoolExecutor(max_workers=min(workers, len(todo)))
+            try:
                 futs = {ex.submit(_silhouette_job, jobs[k]): k for k in todo}
                 for f in as_completed(futs):
                     results[futs[f]] = f.result()
                     done += 1
                     if progress:
                         progress(done, len(jobs))
+                    if cancelled():  # don't keep the cores busy for dates nobody wants any more
+                        ex.shutdown(wait=False, cancel_futures=True)
+                        raise Cancelled()
+            finally:
+                ex.shutdown(wait=False, cancel_futures=True)
             todo = []
+        except Cancelled:
+            raise
         except Exception as e:  # no process pool available: carry on one by one
             print(f"  (parallel preparation unavailable: {e})")
             todo = [k for k in todo if results[k] is None]
     for k in todo:
+        if cancelled():
+            raise Cancelled()
         results[k] = _silhouette_job(jobs[k])
         done += 1
         if progress:
@@ -452,9 +489,10 @@ def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files
         if res is None:
             print(f"  ! could not read {err}")
             continue
-        masks, probs = res
+        masks, probs, heights = res
         c = Candidate(fname, shade.upper(), case, unit, nest_id, part_id)
         c.masks = list(masks)
+        c.heights = list(heights)
         c.poses = [(pr, None) for pr in probs]
         lib.append(c)
     return open_masks(lib, 0.0)

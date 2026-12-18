@@ -32,6 +32,7 @@ import numpy as np
 import crown_matcher as cm
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
+FOCAL_PX = 1370.0  # the IPEVO's focal length in pixels at 4K, fitted on the second set of training pictures
 
 
 # ---------------------------------------------------------------- frame sources
@@ -109,7 +110,13 @@ class CameraSource:
         ok, frame = self.cap.read()
         if ok and self.want_lock and not self.locked:
             self.locked = True
-            self.lock(self.want_focus)
+            # the first picture is here: let the camera focus by itself for a moment, then lock
+            # focus and exposure (in the background, so pictures keep coming meanwhile)
+            def focus_then_lock():
+                self.autofocus(True)
+                time.sleep(2.5)
+                self.lock(None)
+            threading.Thread(target=focus_then_lock, daemon=True).start()
         return frame if ok else None
 
     def close(self):
@@ -357,17 +364,26 @@ class LiveSession:
         self.health = ("Good", "ok", "", "")
         self.last_frame_t = 0.0
         self.moving_since = None
-        # The camera sees each crown's outline a little above the surface (closer to the lens)
-        # and the marker's printed size is only approximately known, so outlines come out a few
-        # percent large. The correction starts from the value measured on the training photos and
-        # keeps learning from confident matches, so each station settles on its own value.
-        self.scale_corr = 0.97
+        # Size: a crown's outline sits a few mm above the surface, nearer the lens, so the camera
+        # sees it slightly larger - the more so the higher the outline and the closer the camera.
+        # For a resting position whose outline is h mm up, the photo is scaled by
+        #     c0 - h * (pixels per mm) / FOCAL_PX
+        # FOCAL_PX is the camera's focal length in pixels, fitted on the training pictures; c0
+        # covers how exactly the marker was printed and keeps learning from confirmed crowns.
+        self.scale_corr = 1.0   # c0
+        self._spool_key, self._spool = None, {}
+        # The size is also fitted to the crowns themselves, so the program copes with set-ups that
+        # change (mat raised or lowered, camera moved, marker not quite on the mat's level): after
+        # a few crowns, the base size that makes the session's crowns fit their files best is used.
+        self._size_rows = {}     # entry id -> (signature row data) for the size fit
+        self._size_est = []      # recent fitted base sizes (smoothed with a median)
+        self._size_pool = None   # (pose signatures, heights) the rows were computed against
         self.session_file = self.out_dir / "Live sessions" / f"{datetime.now():%Y-%m-%d %H%M%S}.csv"
 
     # ---- setup
     def set_pool(self, lib):
         with self.lock:
-            self.pool_all = [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks))
+            self.pool_all = [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks), list(c.heights))
                              for c in lib]
             self.textured = None  # outlines are prepared on the first crown
 
@@ -477,6 +493,7 @@ class LiveSession:
             self.relearn = True
             self._force = True
             self.status, self.hint = "Cleared", ""
+            self.log("Live: view cleared")
 
     def reset_background(self):
         """Learn the empty surface again from the next still picture (the surface must be empty)."""
@@ -687,9 +704,14 @@ class LiveSession:
         n, lab, st, _ = cv2.connectedComponentsWithStats(smooth)
         if n <= 1:
             return inner, lo
-        big = lab == (1 + int(np.argmax(st[1:, 4])))
-        big = cv2.erode(big.astype(np.uint8), disk(5)) > 0  # keep a few mm off the surface's edge
-        return big, lo
+        big = (lab == (1 + int(np.argmax(st[1:, 4])))).astype(np.uint8)
+        # crowns already lying there (and their crisp edges) leave holes in the "smooth" area:
+        # they are on the surface, so fill every hole
+        cnts, _ = cv2.findContours(big, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        filled = np.zeros_like(big)
+        cv2.drawContours(filled, cnts, -1, 1, -1)
+        filled = cv2.erode(filled, disk(5)) > 0  # keep a few mm off the surface's edge
+        return filled, lo
 
     @staticmethod
     def _change(lab_f, lab_bg, drift=(0.0, 0.0, 0.0)):
@@ -816,13 +838,32 @@ class LiveSession:
         taken.discard(keep_file)
         return [c for c in self.pool_all if c.file not in taken]
 
+    def _pose_scale(self, h):
+        return self.scale_corr - h * self.px_per_mm / FOCAL_PX
+
+    def _scaled_pool(self, pool):
+        """The pooled files with every resting outline enlarged as this camera would see it."""
+        key = (round(self.scale_corr, 3), round(self.px_per_mm, 2), len(self.pool_all))
+        if key != self._spool_key:
+            spool = {}
+            for c in self.pool_all:
+                poses = []
+                for k, (p, sh) in enumerate(c.poses):
+                    h = c.heights[k] if k < len(c.heights) else 3.0
+                    f = 1.0 / max(0.5, self._pose_scale(h))
+                    m = cv2.resize(sh.mask, None, fx=f, fy=f, interpolation=cv2.INTER_NEAREST)
+                    poses.append((p, cm.Shape(m, sh.cx * f, sh.cy * f, sh.area * f * f, sh.length * f, sh.width * f, sh.sig * f)))
+                spool[c.file] = cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, poses, c.masks, c.heights)
+            self._spool, self._spool_key = spool, key
+        return [self._spool[c.file] for c in pool]
+
     def _score(self, d, pool):
         """Outline difference to every pooled file, best first: [(candidate, diff)]."""
         if not pool:
             return []
-        if abs(self.scale_corr - 1.0) > 1e-4:
-            d = cm.rescale_detections([d], self.scale_corr, 0.0)[0]
-        S, _ = cm.shape_scores([d], pool)
+        spool = self._scaled_pool(pool)
+        S, _ = cm.shape_scores([d], spool)
+        pool = spool
         order = np.argsort(S[0])
         return [(pool[j], float(S[0, j])) for j in order if np.isfinite(S[0, j])]
 
@@ -840,6 +881,10 @@ class LiveSession:
         else:
             ok_diff, ok_margin = ok_diff * 0.9, ok_margin * 3.0
         ok_diff, ok_margin = cm.accept_limits(ok_diff, ok_margin, long_piece)
+        if long_piece and nviews < 2:
+            # bridges from one side: on the second training set every right one led by 0.09 or
+            # more with a difference up to 0.27; a bridge without a file came in at 0.31 / 0.065
+            ok_diff, ok_margin = min(ok_diff, 0.28), max(ok_margin, 0.09)
         unm = 0.30 * (1.35 if long_piece else 1.0) * (0.8 if nviews >= 2 else 1.0)
         ranked = [(c, v) for c, v in ranked if c.file not in exclude]
         if not ranked or ranked[0][1] > unm:
@@ -895,6 +940,14 @@ class LiveSession:
                 self._new_look(e, d)
                 self.current = e
             self._tidy()
+            for e in self.tracks:
+                if e.get("_size_det") is not e.get("_det"):
+                    self._size_add(e, e["_det"])
+                    e["_size_det"] = e["_det"]
+            if self._size_update():
+                for e in self.tracks:
+                    if e["decision"] is None and len(e.get("views", [])) < 2:
+                        self._new_look(e, e["_det"])
             self._settle()
             if not self.tracks:
                 self.status, self.hint = "Place a crown", ""
@@ -942,6 +995,56 @@ class LiveSession:
         g = cv2.cvtColor(cv2.resize(crop, (48, 48), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         return g.astype(np.float32)
 
+    # ---- size fitted from the session's crowns
+    def _size_add(self, e, d):
+        """Remember this crown's outline for the size fit (its best-rotation correlation with
+        every resting outline of every file, computed once)."""
+        if not self.pool_all:
+            return
+        key = len(self.pool_all)
+        if self._size_pool is None or self._size_pool[0] != key:
+            P, owner, _ = cm._pose_table(self.pool_all)
+            H = np.array([c.heights[k] if k < len(c.heights) else 3.0 for c in self.pool_all for k in range(len(c.poses))])
+            self._size_pool = (key, P, H, np.conj(np.fft.rfft(P, axis=1)), (P ** 2).sum(1))
+            self._size_rows = {}
+        _, P, H, FP, p2 = self._size_pool
+        sig = d.shape.sig
+        C = np.fft.irfft(np.conj(FP) * np.conj(np.fft.rfft(sig))[None, :], n=cm.NA, axis=1)
+        self._size_rows[e["id"]] = (float((sig ** 2).sum()), C.max(axis=1))
+        if len(self._size_rows) > 60:
+            self._size_rows.pop(next(iter(self._size_rows)))
+
+    def _size_fit(self):
+        """Base size (c0) at which the session's crowns fit their best files best. Robust: the
+        worst quarter (crowns without a file, odd outlines) is left out of the score."""
+        if self._size_pool is None or len(self._size_rows) < 4:
+            return None
+        _, P, H, FP, p2 = self._size_pool
+        d2 = np.array([r[0] for r in self._size_rows.values()])
+        cmax = np.array([r[1] for r in self._size_rows.values()])
+        hp = H * self.px_per_mm / FOCAL_PX
+
+        def quality(c0):
+            sc = (c0 - hp)[None, :]
+            ss = sc ** 2 * d2[:, None] - 2 * sc * cmax + p2[None, :]
+            best = np.sqrt(np.maximum(ss, 0) / cm.NA).min(axis=1)
+            k = max(3, int(len(best) * 0.75))
+            return float(np.sort(best)[:k].mean())
+        grid = np.arange(0.80, 1.25, 0.01)
+        c1 = grid[int(np.argmin([quality(c) for c in grid]))]
+        fine = np.arange(c1 - 0.012, c1 + 0.0121, 0.002)
+        return float(fine[int(np.argmin([quality(c) for c in fine]))])
+
+    def _size_update(self):
+        est = self._size_fit()
+        if est is None:
+            return False
+        self._size_est = (self._size_est + [est])[-9:]
+        new = float(np.median(self._size_est))
+        changed = abs(new - self.scale_corr) > 0.004
+        self.scale_corr = new
+        return changed
+
     def _new_look(self, e, d):
         e["_det"] = d
         ranked = self._score(d, self._pool(keep_file=e.get("file") if e["decision"] in ("auto", "confirmed") else None))
@@ -980,6 +1083,7 @@ class LiveSession:
             if status == "ok" and not e.get("_counted"):
                 e["_counted"] = True
                 self.identified += 1
+                self.log(f"Live: crown {e['id']} identified as {e['case']} ({e['file']})")
 
     def _set_status(self):
         e = self.current
@@ -1005,8 +1109,8 @@ class LiveSession:
         if e["decision"] is None:
             e["decision"] = "auto" if e.get("status") == "ok" else ("nofile" if e.get("status") == "none" else "skipped")
             self._save()
-        if e["decision"] in ("auto", "confirmed"):
-            self._learn_scale(e)
+            self.log(f"Live: crown {e['id']} taken away - " + {"auto": f"{e.get('case')} ({e.get('file')}) matched",
+                     "nofile": "no matching file", "skipped": f"left unconfirmed (closest: {e.get('case') or '-'})"}[e["decision"]])
         if self.current is e:
             self.current = None
 
@@ -1015,9 +1119,14 @@ class LiveSession:
         d, c = e.get("_det"), next((c for c in self.pool_all if c.file == e.get("file")), None)
         if d is None or c is None:
             return
-        P = np.array([sh.sig for _, sh in c.poses])
-        best = min(((float(cm.sig_rms(d.shape.sig * sc, P)[0].min()), sc) for sc in np.arange(0.90, 1.101, 0.005)))
-        self.scale_corr = float(np.clip(0.8 * self.scale_corr + 0.2 * best[1], 0.88, 1.08))
+        best = None
+        for k, (_, sh) in enumerate(c.poses):
+            h = c.heights[k] if k < len(c.heights) else 3.0
+            for sc in np.arange(0.88, 1.10, 0.005):
+                v = float(cm.sig_rms(d.shape.sig * sc, np.array([sh.sig]))[0][0])
+                if best is None or v < best[0]:
+                    best = (v, sc + h * self.px_per_mm / FOCAL_PX)  # the c0 this crown asks for
+        self.scale_corr = float(np.clip(0.8 * self.scale_corr + 0.2 * best[1], 0.90, 1.10))
 
     def _objects_without_bg(self, f):
         saved = self.bg_small
@@ -1051,6 +1160,7 @@ class LiveSession:
             if c is None:
                 raise RuntimeError(f"{file} isn't among the STL files.")
             e.update(decision="confirmed", file=c.file, case=c.case, shade=c.shade, status="ok")
+            self.log(f"Live: crown {e['id']} confirmed by hand as {c.case} ({c.file})")
             self._settle()
             self._set_status()
             self._save()
@@ -1076,15 +1186,32 @@ class LiveSession:
         with self.lock:
             confirmed = [e for e in self.entries if e["decision"] in ("auto", "confirmed")]
             taken = {e["file"] for e in confirmed}
+            # cases with several crowns: how many files the case has, and how many of its crowns
+            # have been seen (on the surface now, or matched / confirmed this session)
+            per_case = {}
+            for c in self.pool_all:
+                per_case.setdefault(c.case, []).append(c.file)
+            def counts(case):
+                if not case or len(per_case.get(case, [])) < 2:
+                    return None
+                seen = {e["id"] for e in self.entries if e.get("case") == case and e["decision"] in (None, "auto", "confirmed")
+                        and (e["decision"] is not None or e in self.tracks)}
+                return {"total": len(per_case[case]), "seen": len(seen), "files": per_case[case]}
+            cur = self._public(self.current)
+            if cur:
+                cur["case_count"] = counts(cur.get("case"))
+            recent = [self._public(e) for e in self.entries[-12:]][::-1]
+            for r in recent:
+                r["case_count"] = counts(r.get("case"))
             return dict(running=self.running, status=self.status, hint=self.hint, px_per_mm=round(self.px_per_mm, 2),
-                        current=self._public(self.current), on_surface=len(self.tracks),
-                        entries=[self._public(e) for e in self.entries[-12:]][::-1],
+                        current=cur, on_surface=len(self.tracks),
+                        entries=recent,
                         confirmed=len(confirmed), unconfirmed=sum(1 for e in self.entries if e["decision"] == "skipped"),
                         files_left=len([c for c in self.pool_all if c.file not in taken]), files_total=len(self.pool_all),
                         ms=round(self.timing * 1000), session_file=str(self.session_file),
                         source_done=bool(getattr(self.src, "done", False)), focus=self.get_focus(),
                         sharpness=round(self.focus_score), surface_learned=self.bg_lab is not None,
-                        scale_corr=round(self.scale_corr, 3), identified=self.identified, error=self.error,
+                        scale_corr=round(self.scale_corr, 3), size_crowns=len(self._size_rows), identified=self.identified, error=self.error,
                         health=dict(zip(("word", "level", "detail", "advice"), self.health)), eliminate=self.eliminate)
 
     def _render(self, f):
@@ -1120,6 +1247,10 @@ class LiveSession:
                 self.view_jpg = buf.tobytes()
 
     def _save(self):
+        """(Live sessions are recorded in the audit trail; nothing else is written.)"""
+        return
+
+    def _save_csv_unused(self):
         try:
             self.session_file.parent.mkdir(parents=True, exist_ok=True)
             with open(self.session_file, "w", newline="") as fh:
