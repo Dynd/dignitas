@@ -28,6 +28,8 @@ import json
 import os
 import re
 import struct
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -406,6 +408,78 @@ def open_masks(lib, open_mm=0.0, ppm=PPM):
     return lib
 
 
+_POOL = {"ex": None, "n": 0}
+
+
+def _pool(workers):
+    """One set of helper processes for the program's whole life. Starting them is slow (each is
+    a copy of the program), and starting and stopping them for every change of dates is what
+    could leave a preparation hanging on its last file."""
+    from concurrent.futures import ProcessPoolExecutor
+    if _POOL["ex"] is None or _POOL["n"] != workers:
+        _POOL["ex"], _POOL["n"] = ProcessPoolExecutor(max_workers=workers), workers
+    return _POOL["ex"]
+
+
+def _drop_pool():
+    ex, _POOL["ex"] = _POOL["ex"], None
+    if ex is not None:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
+def todo_left(results):
+    return [k for k, r in enumerate(results) if r is None]
+
+
+def _prepare_parallel(jobs, todo, results, workers, cancelled, tick, stall=60.0):
+    """Prepare files on several cores. If nothing finishes for `stall` seconds, the files still
+    out are given up on (named in the log) instead of waiting for ever."""
+    from concurrent.futures import wait, FIRST_COMPLETED
+    from concurrent.futures.process import BrokenProcessPool
+    ex = _pool(min(workers, max(2, len(todo))))
+    try:
+        futs = {ex.submit(_silhouette_job, jobs[k]): k for k in todo}
+    except BrokenProcessPool:
+        _drop_pool()
+        ex = _pool(min(workers, max(2, len(todo))))
+        futs = {ex.submit(_silhouette_job, jobs[k]): k for k in todo}
+    pending = set(futs)
+    last = time.time()
+    while pending:
+        if cancelled():  # the helpers finish what they hold (it's cached); we just stop waiting
+            raise Cancelled()
+        done, pending = wait(pending, timeout=1.0, return_when=FIRST_COMPLETED)
+        if done:
+            last = time.time()
+        for f in done:
+            k = futs[f]
+            try:
+                results[k] = f.result()
+            except BrokenProcessPool:
+                _drop_pool()
+                return [futs[g] for g in pending | {f} if results[futs[g]] is None]  # finish these one by one
+            except Exception as e:
+                results[k] = (None, f"{Path(jobs[k][0]).name}: {e}")
+            if tick:
+                tick()
+        if pending and time.time() - last > stall:
+            for f in pending:
+                k = futs[f]
+                results[k] = (None, f"{Path(jobs[k][0]).name}: still not read after {int(stall)} s, skipped")
+            _drop_pool()  # those helpers are stuck; start fresh next time
+            return []
+    return []
+
+
+def _job_with_timeout(job, timeout):
+    """One file in this process, but never waiting for ever on a file that can't be read."""
+    box = {}
+    th = threading.Thread(target=lambda: box.setdefault("r", _silhouette_job(job)), daemon=True)
+    th.start()
+    th.join(timeout)
+    return box.get("r") or (None, f"{Path(job[0]).name}: not read within {int(timeout)} s, skipped")
+
+
 def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files=None, workers=None, cancelled=lambda: False):
     """Candidates for one oven run: `files` if given (the day window), else a batch.json in
     stl_dir (one candidate per part listed in the nesting reports, shade taken from the puck,
@@ -457,21 +531,8 @@ def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files
         progress(done, len(jobs))
     if todo and workers > 1 and len(todo) > 2:
         try:
-            from concurrent.futures import ProcessPoolExecutor, as_completed
-            ex = ProcessPoolExecutor(max_workers=min(workers, len(todo)))
-            try:
-                futs = {ex.submit(_silhouette_job, jobs[k]): k for k in todo}
-                for f in as_completed(futs):
-                    results[futs[f]] = f.result()
-                    done += 1
-                    if progress:
-                        progress(done, len(jobs))
-                    if cancelled():  # don't keep the cores busy for dates nobody wants any more
-                        ex.shutdown(wait=False, cancel_futures=True)
-                        raise Cancelled()
-            finally:
-                ex.shutdown(wait=False, cancel_futures=True)
-            todo = []
+            todo = _prepare_parallel(jobs, todo, results, workers, cancelled,
+                                     lambda: progress(len(jobs) - len(todo_left(results)), len(jobs)) if progress else None)
         except Cancelled:
             raise
         except Exception as e:  # no process pool available: carry on one by one
@@ -480,10 +541,9 @@ def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files
     for k in todo:
         if cancelled():
             raise Cancelled()
-        results[k] = _silhouette_job(jobs[k])
-        done += 1
+        results[k] = _job_with_timeout(jobs[k], 90.0)
         if progress:
-            progress(done, len(jobs))
+            progress(len(jobs) - len(todo_left(results)), len(jobs))
     lib = []
     for (path, fname, shade, case, unit, nest_id, part_id), (res, err) in zip(entries, results):
         if res is None:
@@ -959,10 +1019,20 @@ def _cand_info(lib, c, diff):
                 part_id=k.part_id, diff=round(float(diff), 3) if np.isfinite(diff) else None)
 
 
-def accept_limits(ok_diff, ok_margin, long_piece):
+def accept_limits(ok_diff, ok_margin, long_piece, small=False):
     """Bridges' outlines can't be traced as tightly, but they rarely look like each other: allow
-    a larger difference, and ask for a clearer lead."""
-    return (ok_diff * 2.0, max(ok_margin, 0.05)) if long_piece else (ok_diff, ok_margin)
+    a larger difference, and ask for a clearer lead. Small and narrow crowns (front teeth) have
+    little outline to tell them apart, so they need a clearer lead and a closer fit."""
+    if long_piece:
+        return ok_diff * 2.0, max(ok_margin, 0.05)
+    if small:
+        return ok_diff * 0.9, ok_margin * 1.5
+    return ok_diff, ok_margin
+
+
+def is_small(shape):
+    """Front teeth and small crowns: narrower than 7 mm or smaller than 45 mm2 seen from above."""
+    return bool(shape.width < 7.0 or shape.area < 45.0)
 
 
 def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.02, use_color=True, n_alts=4,
@@ -998,7 +1068,7 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.0
         if res is None:
             row = dict(det=d.idx, status="UNMATCHED", case="", shade="", file="", nest_id="", part_id="",
                        diff=None, margin=0, cand=None, alts=alts, note="No matching STL file",
-                       long=bool(d.shape.length > 15))
+                       long=bool(d.shape.length > 15), small=is_small(d.shape))
             if order:
                 j = order[0]
                 other = owner_of.get(j)
@@ -1007,10 +1077,11 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.0
             rows.append(row)
             continue
         c, _, margin = res
-        lim_d, lim_m = accept_limits(ok_diff, ok_margin, d.shape.length > 15)
+        lim_d, lim_m = accept_limits(ok_diff, ok_margin, d.shape.length > 15, is_small(d.shape))
         ok = S[r, c] <= lim_d and margin >= lim_m
         rows.append(dict(_cand_info(lib, c, S[r, c]), det=d.idx, status="OK" if ok else "REVIEW",
-                         margin=round(float(margin), 3), alts=alts, note="", long=bool(d.shape.length > 15)))
+                         margin=round(float(margin), 3), alts=alts, note="", long=bool(d.shape.length > 15),
+                         small=is_small(d.shape)))
     matched = {row["cand"] for row in rows if row.get("cand") is not None}
     info["files_without_crown"] = [lib[j].file for j in range(len(lib)) if j not in matched]
     return rows, S, learned, info

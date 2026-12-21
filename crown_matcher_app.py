@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.1.0"  # the interface checks it carries the same number
+VERSION = "2.2.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -50,6 +50,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import string
 import subprocess
@@ -87,7 +88,7 @@ STOP_KEY = secrets.token_urlsafe(16)  # lets a newer copy of the program close t
 DISPLAY_MAX = 2200                 # longest side of the image sent to the viewer
 
 DEFAULT_STL_DIR = "Z:\\Core Files Alpha\\Milled Cases"
-SETTINGS_VERSION = 3
+SETTINGS_VERSION = 4
 
 DEFAULTS = {
     "photo": "", "stl_dirs": [DEFAULT_STL_DIR], "reports_dir": "",
@@ -95,6 +96,7 @@ DEFAULTS = {
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
     "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": False,
+    "train_dir": str(Path.home() / "Documents" / "Crown Matcher training"),
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
 }
@@ -127,6 +129,8 @@ def load_settings():
         # the experimental options are reset, so this version's defaults apply once
         if _norm_path(saved.get("stl_dir")) in OLD_STL_DEFAULTS:
             saved.pop("stl_dir", None)
+        if (saved.get("v") or 0) < 4:
+            saved.pop("auto_zoom", None)  # "Zoom to the selection" is off unless chosen again
     if "stl_dirs" not in saved and saved.get("stl_dir"):  # one folder (before 1.6) -> a list
         saved["stl_dirs"] = [saved["stl_dir"]]
         for k in ("use_shade", "use_reports", "background", "board_auto"):
@@ -228,6 +232,69 @@ def native_pick(kind, initial):
     finally:
         with contextlib.suppress(OSError):
             os.remove(out)
+
+
+class Dialogs:
+    """The Windows open-file and choose-folder dialogs, shown from inside the program by one
+    thread that keeps a hidden Tk window ready - opening one is instant (the old way started a
+    second copy of the program every time, which made Browse slow)."""
+
+    def __init__(self):
+        import queue
+        self.q, self.thread, self.ok = queue.Queue(), None, None
+
+    def warm_up(self):
+        if self.thread is None:
+            self.thread = threading.Thread(target=self._loop, daemon=True)
+            self.thread.start()
+
+    def _loop(self):
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            self.ok = True
+        except Exception:
+            self.ok = False
+            return
+        while True:
+            kind, initial, box, ev = self.q.get()
+            try:
+                root.attributes("-topmost", True)
+                root.lift()
+                root.update()
+                if kind == "folder":
+                    path = filedialog.askdirectory(parent=root, initialdir=initial or None, mustexist=True,
+                                                   title="Choose a folder")
+                else:
+                    path = filedialog.askopenfilename(parent=root, initialdir=initial or None, title="Choose the photo",
+                                                      filetypes=[("Photos", "*.jpg *.jpeg *.png *.tif *.tiff *.bmp *.heic"),
+                                                                 ("All files", "*.*")])
+                box["path"] = str(Path(path)) if path else ""
+            except Exception as e:
+                box["error"] = str(e)
+            finally:
+                ev.set()
+
+    def pick(self, kind, initial):
+        """A path, '' if cancelled, or None if no dialog can be shown here."""
+        self.warm_up()
+        for _ in range(50):
+            if self.ok is not None:
+                break
+            time.sleep(0.05)
+        if not self.ok:
+            return native_pick(kind, initial)
+        box, ev = {}, threading.Event()
+        self.q.put((kind, initial, box, ev))
+        ev.wait(1800)
+        if "error" in box:
+            return native_pick(kind, initial)
+        return box.get("path", "")
+
+
+DIALOGS = Dialogs()
 
 
 def quick_places(extra=()):
@@ -514,6 +581,7 @@ class LiveControl:
         def work():
             try:
                 files, lib = PREP.get(dirs, day, lambda t, f: setattr(sess, "hint", t))
+                self.paths = {Path(p).name: Path(p) for p in files}
                 sess.set_pool(lib)
                 sess.hint = f"{len(lib)} STL files ready. Place a crown under the camera."
             except Exception as e:
@@ -531,6 +599,122 @@ class LiveControl:
 
 
 LIVE = LiveControl()
+
+
+# How sure the program is per kind of crown: its success rate on the training pictures seen so
+# far (second training set, one picture per crown). Updated with each version; during a training
+# session today's answers are blended in.
+TRAIN_FOCUS = [
+    ("nofile", "Crowns without an STL file", 0.20),
+    ("lookalike", "Look-alike crowns", 0.27),
+    ("small", "Front teeth and small crowns", 0.50),
+    ("multi", "Cases with several crowns", 0.68),
+    ("other", "Everyday crowns", 0.71),
+    ("bridge", "Bridges", 0.96),
+]
+PRIOR_WEIGHT = 10  # the built-in rate counts like ten answers
+
+
+def crown_category(e, truth, per_case):
+    if truth == "nofile":
+        return "nofile"
+    if e.get("length", 0) > 15:
+        return "bridge"
+    if len(per_case.get(truth, [])) > 1:
+        return "multi"
+    if e.get("small"):
+        return "small"
+    if e.get("margin") is not None and float(e.get("margin") or 0) < 0.03:
+        return "lookalike"
+    return "other"
+
+
+def train_folder():
+    cfg = load_settings()
+    return Path(str(cfg.get("train_dir") or DEFAULTS["train_dir"]).strip().strip('"')) / f"Crown Matcher training {date.today()}"
+
+
+def train_focus():
+    """How sure the program is per kind of crown (%), least sure first: the built-in rate from
+    the training pictures, blended with today's training answers."""
+    stats = {k: [0, 0] for k, *_ in TRAIN_FOCUS}
+    f = train_folder() / "samples.csv"
+    if f.exists():
+        with open(f, newline="", encoding="utf-8") as fh:
+            for row in csv.DictReader(fh):
+                k = row.get("kind") or "other"
+                if k in stats:
+                    stats[k][0] += 1
+                    stats[k][1] += row.get("program right") == "yes"
+    items = []
+    for k, name, base in TRAIN_FOCUS:
+        n, right = stats[k]
+        rate = (base * PRIOR_WEIGHT + right) / (PRIOR_WEIGHT + n)
+        items.append({"key": k, "name": name, "pct": round(100 * rate)})
+    items.sort(key=lambda x: x["pct"])
+    return {"items": items}
+
+
+def train_answer(body):
+    """Training mode: the person says whether the program's case is right (or types the right
+    one). The camera picture, the right case's STL files and a line in samples.csv go to the
+    training folder - material to improve the program with, not a database inside it."""
+    sess = LIVE.sess
+    if sess is None or not sess.running:
+        raise RuntimeError("Start the camera first.")
+    with sess.lock:
+        e = next((x for x in sess.entries if x["id"] == body.get("entry")), None) if body.get("entry") else sess.current
+        if e is None:
+            raise RuntimeError("There's no crown under the camera.")
+        frame = e.get("_frame") if e.get("_frame") is not None else sess.frame
+        said, said_file = e.get("case") or "", e.get("file") or ""
+    correct = bool(body.get("correct"))
+    truth = said if correct else str(body.get("case") or "").strip()
+    if not correct and not re.fullmatch(r"\d{7}", truth or "") and not body.get("nofile"):
+        raise RuntimeError("Type the 7-digit case number (or tick 'no STL file').")
+    if body.get("nofile"):
+        truth = "nofile"
+    root = train_folder()
+    (root / "pictures").mkdir(parents=True, exist_ok=True)
+    (root / "stl").mkdir(parents=True, exist_ok=True)
+    n = 1 + sum(1 for p in (root / "pictures").glob(f"{truth} (*).jpg"))
+    name = f"{truth} ({n}).jpg"
+    cm.imwrite(root / "pictures" / name, frame, 92)
+    if sess.bg_lab is not None and not (root / "pictures" / "empty surface.jpg").exists():
+        cm.imwrite(root / "pictures" / "empty surface.jpg", cv2.cvtColor(sess.bg_lab, cv2.COLOR_LAB2BGR), 92)
+    copied = []
+    paths = getattr(LIVE, "paths", {})
+    for c in sess.pool_all:
+        if c.case == truth and c.file in paths and not (root / "stl" / c.file).exists():
+            with contextlib.suppress(OSError):
+                shutil.copy2(paths[c.file], root / "stl" / c.file)
+                copied.append(c.file)
+    new = not (root / "samples.csv").exists()
+    with open(root / "samples.csv", "a", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(["time", "picture", "program said", "right case", "program right", "program's file",
+                        "outline difference", "lead", "crown length mm", "pixels per mm", "size base", "kind"])
+        per_case = {}
+        for c in sess.pool_all:
+            per_case.setdefault(c.case, []).append(c.file)
+        w.writerow([datetime.now().strftime("%H:%M:%S"), name, said or "no file", truth, "yes" if correct else "no", said_file,
+                    e.get("diff", ""), e.get("margin", ""), e.get("length", ""), round(sess.px_per_mm, 2), round(sess.scale_corr, 3),
+                    crown_category(e, truth, per_case)])
+    try:
+        if correct and said_file:
+            sess.confirm(e["id"], file=said_file)
+        elif truth != "nofile" and any(c.case == truth for c in sess.pool_all):
+            sess.confirm(e["id"], case=truth)
+        else:
+            with sess.lock:
+                e["decision"] = "nofile"
+    except RuntimeError:
+        pass
+    JOB.say(line=f"Training: {name} saved - program said {said or 'no file'}, " + ("right" if correct else f"right case {truth}")
+                 + (f"; copied {', '.join(copied)}" if copied else ""))
+    total = sum(1 for _ in open(root / "samples.csv", encoding="utf-8")) - 1
+    return {"saved": name, "folder": str(root), "count": total, "copied": copied}
 
 
 class CameraForPhoto:
@@ -580,6 +764,32 @@ class CameraForPhoto:
         path = folder / f"{datetime.now():%Y-%m-%d %H%M%S}.jpg"
         cm.imwrite(path, f, 95)
         return {"path": str(path)}
+
+    def calibrate(self, body):
+        """Photo mode's Calibrate (same idea as live mode): the camera focuses by itself, then
+        locks focus and exposure; then the board's markers are checked in the picture."""
+        cap = self.cap
+        if cap is None or cap.src is None or cap.frame is None:
+            raise RuntimeError("Open the camera first and wait for its picture.")
+        cap.src.focus_then_lock(2.5)
+        time.sleep(3.2)
+        f = cap.frame
+        obs = cm.detect_markers(f)
+        found = sorted(obs)
+        msg = f"Focus and exposure locked. Markers found: {len(found)} of 4"
+        if len(found) == 4:
+            try:
+                marker = float(load_settings()["marker"])
+                _, _, _, info = cm.rectify(f, None, None, marker, 12)
+                w, h = info.get("board_mm", [0, 0])
+                msg += f" - board {w:.0f} x {h:.0f} mm, {info.get('photo_px_per_mm', 0):.1f} pixels per mm."
+            except Exception:
+                msg += "."
+        else:
+            missing = [n for k, n in enumerate(["top left", "top right", "bottom right", "bottom left"]) if k not in found]
+            msg += f" (not seen: {', '.join(missing)}). Move the camera or the board so all four are in view."
+        JOB.say(line=f"Photo mode: camera calibrated. {msg}")
+        return {"message": msg, "markers": len(found)}
 
     def close(self):
         with self.lock:
@@ -792,7 +1002,7 @@ def export(ok_diff, ok_margin):
     for row in ctx["rows"]:
         r = dict(row)
         if r["status"] in ("OK", "REVIEW"):  # slider may have moved since the run
-            lim_d, lim_m = cm.accept_limits(ok_diff, ok_margin, r.get("long"))
+            lim_d, lim_m = cm.accept_limits(ok_diff, ok_margin, r.get("long"), r.get("small"))
             r["status"] = "OK" if r.get("diff") is not None and r["diff"] <= lim_d and r["margin"] >= lim_m else "REVIEW"
         rows.append(r)
     run_dir = ctx["run_dir"]
@@ -894,6 +1104,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, LIVE.sess.state())
             if u.path == "/api/camera/status":
                 return self._send(200, CAM.status())
+            if u.path == "/api/train/focus":
+                return self._send(200, train_focus())
             if u.path == "/api/live/cameras":
                 return self._send(200, {"cameras": lv.list_cameras()})
             if u.path == "/api/camera/stream":  # photo mode's camera preview
@@ -930,6 +1142,13 @@ class Handler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
                 return
+            if u.path == "/api/photo":  # a preview of the chosen photo
+                path = resolve_photo(q.get("path", ""))
+                img = cm.imread(path)
+                sc = min(1.0, DISPLAY_MAX / max(img.shape[:2]))
+                if sc < 1:
+                    img = cv2.resize(img, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
+                return self._send(200, cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes(), "image/jpeg")
             if u.path == "/api/image":
                 key = "jpg_dim" if q.get("dim") == "1" else "jpg"
                 return self._send(200, JOB.ctx.get(key, b""), "image/jpeg") if JOB.ctx else self._send(404, {})
@@ -961,7 +1180,10 @@ class Handler(BaseHTTPRequestHandler):
                 save_json(SETTINGS_FILE, keep)
                 return self._send(200, {"saved": True})
             if u.path == "/api/browse":
-                p = native_pick(body.get("kind", "folder"), body.get("initial", ""))
+                init = str(body.get("initial", "") or "")
+                if init and Path(init).is_file():
+                    init = str(Path(init).parent)
+                p = DIALOGS.pick(body.get("kind", "folder"), init if init and Path(init).exists() else "")
                 return self._send(200, {"available": p is not None, "path": p or ""})
             if u.path == "/api/live/start":
                 return self._send(200, LIVE.start(body))
@@ -990,6 +1212,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, CAM.open(body))
             if u.path == "/api/camera/snap":
                 return self._send(200, CAM.snap(body))
+            if u.path == "/api/camera/calibrate":
+                return self._send(200, CAM.calibrate(body))
             if u.path == "/api/camera/close":
                 CAM.close()
                 return self._send(200, {"ok": True})
@@ -1025,6 +1249,8 @@ class Handler(BaseHTTPRequestHandler):
                 if LIVE.sess is None:
                     raise RuntimeError("Live mode isn't running.")
                 return self._send(200, LIVE.sess.confirm(body.get("entry"), body.get("file"), body.get("case"), bool(body.get("skip"))))
+            if u.path == "/api/train/answer":
+                return self._send(200, train_answer(body))
             if u.path == "/api/live/undo":
                 if LIVE.sess is None:
                     raise RuntimeError("Live mode isn't running.")
@@ -1143,6 +1369,7 @@ def main():
                 return
     port = int(os.environ.get("CM_PORT") or free_port())
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    DIALOGS.warm_up()  # so the first Browse opens at once
     save_json(RUNNING_FILE, {"port": port, "pid": os.getpid(), "version": VERSION, "stop": STOP_KEY})
     url = f"http://127.0.0.1:{port}/"
     print(f"Crown Matcher {VERSION} is running at {url}\n"

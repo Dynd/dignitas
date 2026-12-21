@@ -54,34 +54,47 @@ class CameraSource:
         self.size = (int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
         self.focus_range = (0.0, float(os.environ.get("CM_FOCUS_MAX", 255)))  # UVC cameras: usually 0-255
         self.want_lock, self.want_focus, self.locked = lock, focus, False
+        # Camera settings are changed only by the thread that reads the pictures, between two
+        # pictures: DirectShow drivers can crash (the camera "disconnects") when a setting is
+        # changed from another thread while a picture is being read.
+        self._cmds, self._cmd_lock, self._lock_at = [], threading.Lock(), None
+
+    def _later(self, fn):
+        with self._cmd_lock:
+            self._cmds.append(fn)
+
+    def _run_cmds(self):
+        with self._cmd_lock:
+            cmds, self._cmds = self._cmds, []
+        for fn in cmds:
+            try:
+                fn()
+            except cv2.error:
+                pass
+        if self._lock_at is not None and time.time() >= self._lock_at:
+            self._lock_at = None
+            self._lock_now(None)
 
     def set_focus(self, percent):
         """Manual focus as a percentage of the camera's range (autofocus off)."""
         lo, hi = self.focus_range
-        try:
-            self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
-            self.cap.set(cv2.CAP_PROP_FOCUS, lo + (hi - lo) * float(percent) / 100.0)
-        except cv2.error:
-            pass
+        self._later(lambda: (self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0), self.cap.set(cv2.CAP_PROP_FOCUS, lo + (hi - lo) * float(percent) / 100.0)))
 
     def get_focus(self):
-        """The camera's focus as a %, or None if the driver doesn't say (many report 0 or -1)."""
-        lo, hi = self.focus_range
-        try:
-            v = self.cap.get(cv2.CAP_PROP_FOCUS)
-        except cv2.error:
-            return None
-        if v is None or v <= lo or hi <= lo:
-            return None
-        return round(100.0 * (v - lo) / (hi - lo), 1)
+        return None  # reading settings from another thread isn't safe either; the camera keeps its own
 
     def autofocus(self, on):
-        try:
-            self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1 if on else 0)
-        except cv2.error:
-            pass
+        self._later(lambda: self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1 if on else 0))
+
+    def focus_then_lock(self, seconds=2.5):
+        """Let the camera focus by itself for a moment, then lock focus, exposure and colour."""
+        self.autofocus(True)
+        self._lock_at = time.time() + seconds
 
     def lock(self, focus=None):
+        self._later(lambda: self._lock_now(focus))
+
+    def _lock_now(self, focus=None):
         """Fixed focus, exposure and white balance. Reading the current exposure and setting
         it back switches DirectShow cameras to manual at today's value."""
         for prop, val in ((cv2.CAP_PROP_AUTOFOCUS, 0), (cv2.CAP_PROP_AUTO_WB, 0)):
@@ -98,25 +111,19 @@ class CameraSource:
         except cv2.error:
             pass
         if focus is not None:
-            self.set_focus(focus)
+            lo, hi = self.focus_range
+            self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+            self.cap.set(cv2.CAP_PROP_FOCUS, lo + (hi - lo) * float(focus) / 100.0)
 
     def settings_dialog(self):
-        try:  # DirectShow's own property window (focus, exposure, white balance)
-            self.cap.set(cv2.CAP_PROP_SETTINGS, 1)
-        except cv2.error:
-            pass
+        self._later(lambda: self.cap.set(cv2.CAP_PROP_SETTINGS, 1))  # the driver's own window
 
     def read(self):
+        self._run_cmds()
         ok, frame = self.cap.read()
         if ok and self.want_lock and not self.locked:
             self.locked = True
-            # the first picture is here: let the camera focus by itself for a moment, then lock
-            # focus and exposure (in the background, so pictures keep coming meanwhile)
-            def focus_then_lock():
-                self.autofocus(True)
-                time.sleep(2.5)
-                self.lock(None)
-            threading.Thread(target=focus_then_lock, daemon=True).start()
+            self.focus_then_lock()  # the first picture is here: focus, then lock
         return frame if ok else None
 
     def close(self):
@@ -358,6 +365,7 @@ class LiveSession:
         self.empty_frames = []
         self.relearn = False
         self.focus_score = 0.0
+        self.calibrated = False
         self.error = None
         self.eliminate = False   # confirmed files stay in the list unless this is switched on
         self.identified = 0      # counts crowns given a case (the interface reacts to it)
@@ -444,14 +452,12 @@ class LiveSession:
         return self.src.get_focus() if isinstance(self.src, CameraSource) else None
 
     def autofocus_once(self):
-        """Let the camera focus by itself for a moment, then lock that focus. Returns the %."""
+        """Let the camera focus by itself for a moment, then lock focus and exposure."""
         if not isinstance(self.src, CameraSource):
-            raise RuntimeError("Focus applies to a camera, not to test pictures.")
-        self.src.autofocus(True)
-        time.sleep(2.5)
-        self.src.autofocus(False)
-        self.relearn = True
-        return self.src.get_focus()
+            return None
+        self.src.focus_then_lock(2.5)
+        time.sleep(3.0)
+        return None
 
     def calibrate(self, frame=None):
         """Scale from a printed marker in view: its black square is marker_mm across."""
@@ -474,12 +480,16 @@ class LiveSession:
         return self.px_per_mm
 
     def calibrate_all(self):
-        """One step: read the marker for the scale, and learn the empty surface again from
-        the next still picture (crowns lying there are painted out)."""
+        """One step: let the camera focus and lock focus and exposure, read the marker for the
+        scale, and learn the empty surface again (crowns lying there are painted out)."""
         if self.frame is None:
             raise RuntimeError("No camera picture yet.")
+        if isinstance(self.src, CameraSource):
+            self.src.focus_then_lock(2.5)
+            time.sleep(3.2)  # wait for the focused, locked picture
         ppm = self.calibrate()
         self.reset_background()
+        self.calibrated = True
         return ppm
 
     def clear(self):
@@ -867,7 +877,7 @@ class LiveSession:
         order = np.argsort(S[0])
         return [(pool[j], float(S[0, j])) for j in order if np.isfinite(S[0, j])]
 
-    def _decide(self, ranked, long_piece, exclude=(), nviews=1):
+    def _decide(self, ranked, long_piece, exclude=(), nviews=1, small=False):
         """Best file (not taken by another crown on the surface), its lead over the best
         different case (or over 'no file'), and a status.
 
@@ -880,7 +890,7 @@ class LiveSession:
             ok_margin = ok_margin * 1.5
         else:
             ok_diff, ok_margin = ok_diff * 0.9, ok_margin * 3.0
-        ok_diff, ok_margin = cm.accept_limits(ok_diff, ok_margin, long_piece)
+        ok_diff, ok_margin = cm.accept_limits(ok_diff, ok_margin, long_piece, small)
         if long_piece and nviews < 2:
             # bridges from one side: on the second training set every right one led by 0.09 or
             # more with a difference up to 0.27; a bridge without a file came in at 0.31 / 0.065
@@ -941,6 +951,7 @@ class LiveSession:
                 self.current = e
             self._tidy()
             for e in self.tracks:
+                e["_frame"] = f  # the picture it was last seen in (training mode saves it)
                 if e.get("_size_det") is not e.get("_det"):
                     self._size_add(e, e["_det"])
                     e["_size_det"] = e["_det"]
@@ -1047,6 +1058,7 @@ class LiveSession:
 
     def _new_look(self, e, d):
         e["_det"] = d
+        e["small"] = cm.is_small(d.shape)
         ranked = self._score(d, self._pool(keep_file=e.get("file") if e["decision"] in ("auto", "confirmed") else None))
         e["views"] = [{c.file: v for c, v in ranked}]
         e["_ranked"] = ranked
@@ -1070,11 +1082,12 @@ class LiveSession:
         for e in self.tracks:
             if e["decision"] in ("confirmed", "nofile"):
                 continue
-            best, margin, status, _ = self._decide(e["_ranked"], e["length"] > 15, nviews=len(e["views"]))
+            best, margin, status, _ = self._decide(e["_ranked"], e["length"] > 15, nviews=len(e["views"]), small=e.get("small", False))
             order.append((margin, e))
         taken = {e["file"] for e in self.tracks if e["decision"] == "confirmed" and e.get("file")}
         for _, e in sorted(order, key=lambda t: -t[0]):
-            best, margin, status, ranked = self._decide(e["_ranked"], e["length"] > 15, exclude=taken, nviews=len(e["views"]))
+            best, margin, status, ranked = self._decide(e["_ranked"], e["length"] > 15, exclude=taken, nviews=len(e["views"]), small=e.get("small", False))
+            best = self._other_unit(e, best, ranked)
             e.update(file=best.file if best else "", case=best.case if best else "", shade=best.shade if best else "",
                      diff=round(ranked[0][1], 3) if ranked else None, margin=round(margin, 3), status=status,
                      alts=[dict(file=c.file, case=c.case, shade=c.shade, diff=round(v, 3)) for c, v in ranked[:5]])
@@ -1084,6 +1097,25 @@ class LiveSession:
                 e["_counted"] = True
                 self.identified += 1
                 self.log(f"Live: crown {e['id']} identified as {e['case']} ({e['file']})")
+
+    def _other_unit(self, e, best, ranked):
+        """Crowns of one case are told apart by their own files (A1 1 ..., A1 2 ...). If this
+        crown's best file is a unit already used by another crown this session, and another unit
+        of the same case fits about as well, it is that other crown - not the same one again."""
+        if best is None:
+            return None
+        units = [c for c, v in ranked if c.case == best.case]
+        if len(units) < 2:
+            return best
+        used = {x["file"] for x in self.entries if x is not e and x.get("case") == best.case and x.get("file")
+                and (x["decision"] in ("auto", "confirmed") or x in self.tracks)}
+        if best.file not in used:
+            return best
+        dv = {c.file: v for c, v in ranked}
+        for c in units:
+            if c.file not in used and dv[c.file] <= dv[best.file] + 0.05:
+                return c
+        return best  # the same crown again (e.g. put back): it keeps its file and isn't counted twice
 
     def _set_status(self):
         e = self.current
@@ -1106,6 +1138,7 @@ class LiveSession:
 
     def _finish(self, e):
         """The crown was taken away: a confident match is confirmed automatically."""
+        e.pop("_frame", None)
         if e["decision"] is None:
             e["decision"] = "auto" if e.get("status") == "ok" else ("nofile" if e.get("status") == "none" else "skipped")
             self._save()
@@ -1194,9 +1227,10 @@ class LiveSession:
             def counts(case):
                 if not case or len(per_case.get(case, [])) < 2:
                     return None
-                seen = {e["id"] for e in self.entries if e.get("case") == case and e["decision"] in (None, "auto", "confirmed")
-                        and (e["decision"] is not None or e in self.tracks)}
-                return {"total": len(per_case[case]), "seen": len(seen), "files": per_case[case]}
+                seen = {e["file"] for e in self.entries if e.get("case") == case and e.get("file")
+                        and e["decision"] in (None, "auto", "confirmed") and (e["decision"] is not None or e in self.tracks)}
+                return {"total": len(per_case[case]), "seen": len(seen), "files": per_case[case],
+                        "seen_files": sorted(seen), "missing": [f for f in per_case[case] if f not in seen]}
             cur = self._public(self.current)
             if cur:
                 cur["case_count"] = counts(cur.get("case"))
@@ -1212,7 +1246,20 @@ class LiveSession:
                         source_done=bool(getattr(self.src, "done", False)), focus=self.get_focus(),
                         sharpness=round(self.focus_score), surface_learned=self.bg_lab is not None,
                         scale_corr=round(self.scale_corr, 3), size_crowns=len(self._size_rows), identified=self.identified, error=self.error,
+                        calibrated=self.calibrated, missing_cases=self._missing_cases(per_case),
+                        nofile_count=sum(1 for e in self.entries if e["decision"] == "nofile"),
                         health=dict(zip(("word", "level", "detail", "advice"), self.health)), eliminate=self.eliminate)
+
+    def _missing_cases(self, per_case):
+        """Cases with several crowns where some, but not all, have been seen this session."""
+        out = []
+        for case, files in per_case.items():
+            if len(files) < 2:
+                continue
+            seen = {e["file"] for e in self.entries if e.get("case") == case and e.get("file") and e["decision"] in ("auto", "confirmed", None)}
+            if 0 < len(seen) < len(files):
+                out.append({"case": case, "seen": len(seen), "total": len(files), "missing": [f for f in files if f not in seen]})
+        return out
 
     def _render(self, f):
         """Picture for the live view: every crown's outline in its status colour, with its case."""

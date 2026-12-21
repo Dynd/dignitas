@@ -16,9 +16,9 @@ Switch **Live** on in the top bar. The screen changes for working with a fixed c
 
 **Setting up (once per station)**
 
-1. Plug in the camera by USB and choose it under **Camera → Source**; cameras are listed by name, without opening them. If the list looks wrong (after plugging a camera in or out), press the round-arrow button next to it. Press **Start camera**. A 4K camera can take a while to deliver its first picture; the program tries DirectShow first, then Windows Media Foundation, and gives up after a minute with a message instead of hanging.
-2. Keep one printed marker in a corner of the view, clear the surface and press **Calibrate**: it reads the scale from the marker and learns what the empty surface looks like. Enter the marker's measured size under Advanced → Printed marker.
-3. Focus: the camera focuses by itself when it starts, then locks focus and exposure. Press **Auto-focus, then lock** to refocus (for example after changing the camera height). **Camera settings…** opens the driver's own controls.
+1. Plug in the camera by USB and choose it under **Camera → Source** (choosing another camera while one runs switches to it straight away); cameras are listed by name, without opening them. If the list looks wrong (after plugging a camera in or out), press the round-arrow button next to it. Press **Start camera**. A 4K camera can take a while to deliver its first picture; the program tries DirectShow first, then Windows Media Foundation, and gives up after a minute with a message instead of hanging.
+2. Keep one printed marker in a corner of the view, clear the surface and press **Calibrate** (it pulses after the camera starts until you do). In one go it lets the camera focus, locks focus and exposure, reads the scale from the marker and learns what the empty surface looks like. Press it again whenever the set-up changes. **Camera settings…** opens the driver's own controls.
+3. Enter the marker's measured size under Advanced → Printed marker (the program also fits the size to the crowns, see Size below).
 4. The word under Calibrate says how the picture looks for matching ("Good", or e.g. "Too bright", "Blurry", "Too far", "Lighting", "Marker" when the marker isn't visible, "Recalibrate" when the marker looks a different size because the camera moved). It only turns orange or red, and pulses slowly, when something really gets in the way; it never stops anything. Click it for what to do.
 
 Under Advanced (live mode): **Camera resolution**, **Lock focus and exposure** (on by default) and **Remove confirmed files from the list** (off by default: STL files always stay available, even after their crown was taken away).
@@ -50,10 +50,10 @@ The program always starts in photo mode, in the dark look. See `CHANGELOG.md` (o
 
 **Files**
 
-- **Photo.** The photo of the board, or a folder (its newest photo is used). You can also drag a photo onto the viewer, or press **Take photo with the camera…**: choose the camera, wait for its picture and take the photo (saved in the output folder under Camera photos).
+- **Photo.** The photo of the board, or a folder (its newest photo is used); Browse opens the Windows dialog. You can also drag a photo onto the viewer, or press **Take photo with the camera…**: choose the camera, wait for its picture and take the photo. A new photo shows in the viewer straight away; Match crowns adds the outlines. **Calibrate** (next to it) opens the camera, lets it focus, locks focus and exposure and checks that all four markers are in view.
 - **STL files.** One or more folders (default `Z:\Core Files Alpha\Milled Cases`); **+ Add folder** adds another.
 - **Dates.** From and to. The usual dates are yesterday's workday and the workday before (on a Monday: Thursday and Friday), because the crowns coming out of the oven were designed and milled then; **Usual dates** goes back to them. Only STL files saved in that range are read. When a crown has no matching file, the notice says whether the dates differ from the usual ones (so its file may be outside them) or suggests widening them.
-- **Audit Trail Output Folder** (under Advanced): the program writes one text file per day there, "Crown Matcher audit trail YYYY-MM-DD.txt", with everything shown under Activity plus every decision (runs, automatic matches, confirmations, live crowns, clears). Nothing else is written there; photos taken with the camera are kept with the program's own data.
+- **Audit Trail Output Folder** (under Advanced): the program writes one text file per day there, "Crown Matcher audit trail YYYY-MM-DD.txt", with everything shown under Audit plus every decision (runs, automatic matches, confirmations, live crowns, clears). Nothing else is written there; photos taken with the camera are kept with the program's own data.
 
 **Sensitivity** (under Advanced, both modes). Strict sends more crowns to review; lenient accepts more automatically. Moving it after a run re-sorts the results instantly.
 
@@ -78,9 +78,20 @@ The program always starts in photo mode, in the dark look. See `CHANGELOG.md` (o
 
 Each file is its own candidate. Mixing up two crowns of the same case doesn't count against a match's confidence, because both go to the same case. Files without a 7-digit number are skipped.
 
+## Training mode
+
+? → **Training** turns the live screen into a quick way to collect examples for improving the program: the live picture, the program's answer in large print, and two buttons.
+
+- **CORRECT** (Enter, the large gold button under the picture): the answer was right.
+- **INCORRECT** (Backspace, the large button next to it): scan or type the right case number (or tick "This crown has no STL file") and press Enter.
+
+The right side shows **How sure the program is** for each kind of crown (crowns without an STL file, look-alikes, front teeth and small crowns, cases with several crowns, everyday crowns, bridges), as a percentage with the least sure at the top. It starts from the program's results on the training pictures so far and takes today's answers into account; it is updated with each version.
+
+Each answer saves the camera picture (named after the right case, e.g. `1929662 (2).jpg`), the empty surface, the right case's STL files and a line in `samples.csv` (what the program said, the right case, the outline difference and lead) to "Crown Matcher training <date>" in the **Training folder output**. Send that folder to have the program's rules improved. The program itself keeps no database: everything it knows is in its rules, and the training folder is only material to improve them.
+
 ## Cases with several crowns
 
-A case can have several crowns, one STL file each, e.g. `A1 1 1929662.stl` and `A1 2 1929662.stl`. The program treats each file as its own crown but knows they belong together: mixing up two crowns of one case doesn't count against a match, and it warns when a case has several files but not all of its crowns were found:
+A case can have several crowns, one STL file each, e.g. `A1 1 1929662.stl` and `A1 2 1929662.stl`. The program treats each file as its own crown but knows they belong together. A crown is never counted twice: crowns of one case are told apart by their own files, and in live mode a second crown of a case is given the other unit's file when it fits about as well (the same crown put back keeps its file). It warns when a case has several files but not all of its crowns were found:
 
 - **Photo mode:** the notice at the bottom right lists the cases that are missing a crown and which file wasn't found; a selected crown shows "2 of 3 found on this board" and the missing file; searching a case says how many of its crowns are missing.
 - **Live mode:** the answer says "This case has 2 crowns: 1 seen so far", and Recent crowns shows 1/2.

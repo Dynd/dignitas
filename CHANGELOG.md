@@ -2,19 +2,32 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.2.0
+- Camera: settings (focus, exposure) are now only changed between two pictures, on the thread that reads them - changing them from another thread at start-up could make the camera crash or disconnect.
+- STL preparation could hang on its last file after the dates were changed: the helper processes are now kept for the program's whole life instead of being restarted, and a file that can't be read within a minute is skipped (and named in the Audit) instead of waiting for ever.
+- Live mode: one Calibrate button does everything (focus, lock focus and exposure, read the marker, learn the empty surface); it pulses after the camera starts until it's pressed. Photo mode gets a Calibrate button too (focus, lock, check the four markers).
+- Photo mode: a new photo (chosen, dropped or taken with the camera) shows straight away; Match crowns then adds the outlines.
+- Browse for the photo and for STL folders uses the Windows dialog, now opened inside the program so it's instant.
+- 'Zoom to the selection' is off again (it had been left on by an earlier setting).
+- Cases with several crowns: crowns of one case are told apart by their own files - a crown is never counted twice, and a second crown of a case is given the other unit's file when it fits about as well.
+- Small and narrow crowns (front teeth) need a clearer lead and a closer fit before they're accepted automatically, in both modes.
+- The photo-mode notice no longer shows up in live mode; it has a clear border above it. Live mode has its own notice for crowns without a file and cases missing a crown.
+- The Activity panel is called Audit.
+- Live mode: choosing another camera stops the running one and starts the chosen one straight away.
+- Training mode (? → Training): the live picture, the program's answer in very large print and two large buttons under the picture, CORRECT (Enter) on the left and INCORRECT (Backspace) on the right, where the right case is scanned or typed. Each answer saves the picture, the right case's STL files and a line in samples.csv to the 'Training folder output' you choose, to send in for improving the program; the program itself keeps no database. A compact overview shows how sure the program is per kind of crown, in %, least sure first.
+
 ## 2.1.0
 - Live mode copes with changes to the camera set-up (mat raised or lowered, camera moved): the size is now also fitted to the crowns themselves. After about four crowns the program uses the size at which the session's crowns fit their files best, and keeps adjusting it. With the marker at your 35 mm setting, the second training set now settles at the right size within six crowns.
 - Live mode: bridges seen from one side need a clearer lead before they're confirmed automatically (a bridge without a file had slipped through).
 - Photo mode: 'Spotlight the selection' under Advanced switches the blur-and-darken highlight on or off (on by default).
 
 ## 2.0.0
-- Always starts in Dark mode (patriot on July 4th still applies).
-- Air horn: the final Confirm button for switching it off waits 10 seconds, with a countdown.
+- Always starts in Dark mode.
 - Cases with several crowns (e.g. A1 1 1929662 and A1 2 1929662): the program counts them and warns when not all crowns of a case are found, in photo mode and in live mode.
 - Photo mode: everything except the selected crowns and their immediate surroundings is blurred and darkened.
 - Live mode, from the second training set: crowns already lying on the surface are now found (176 of 180 pictures instead of 64); the size correction now depends on how high each crown's outline sits above the surface, which helps a close camera.
 - Live mode: the manual focus slider is gone; the camera auto-focuses and locks when it starts ('Auto-focus, then lock' stays).
-- The output folder is now the Audit Trail Output Folder: it only receives a daily text file with everything shown under Activity, plus every decision. No other files are written there; camera photos are kept with the program's own data.
+- The output folder is now the Audit Trail Output Folder: it only receives a daily text file with everything shown under Audit, plus every decision. No other files are written there; camera photos are kept with the program's own data.
 - The progress area under Match crowns / Start camera is larger and animated, and also shows STL preparation and camera start-up.
 - STL check: when the dates or folders change, the previous check stops at once instead of running on alongside (the cause of it seeming stuck). A warning appears when the dates span more than three workdays or more than ~450 files.
 - Help: shorter guide, 'Created by David de Jong', and this changelog.
@@ -25,11 +38,9 @@ Newest first. The same list is shown in the program under ? → Changelog.
 - Take photo with the camera: choose the camera, wait for its picture, no broken image.
 - Phantom 'no file' outlines from the camera re-adjusting brightness or colour are gone.
 - The picture indicator watches the marker ('Marker', 'Recalibrate') and lighting, and pulses when there's a problem.
-- Patriot mode: air horn decoded in advance (no clipped start), an Air horn switch with three prompts to turn it off, forced on on July 4th.
 - Starts in photo mode; browser-tab icon from the Catalis mark.
 
 ## 1.8.0
-- Patriot mode: no blue tint or floating emojis; air horn on every button press and every identified crown; inches only.
 - 'Pan-Am Dental Lab' spelling.
 - Scanner: a scan works wherever the cursor is (another field keeps its value).
 - Live mode: cameras by name, background camera start, 'Remove confirmed files from the list' (off by default), Clear button, automatic tidying of overlapping outlines, one Calibrate button, picture indicator.
@@ -40,7 +51,6 @@ Newest first. The same list is shown in the program under ? → Changelog.
 - Live mode rebuilt from the first training photos: empty-surface model, work surface found automatically, several crowns at once, turn-over combining both sides, size correction learned per station, focus controls.
 - Skip and Ctrl+Z undo; the search bar hidden in live mode.
 - Date range (from-to) with 'Usual dates', and a note when crowns have no file and the dates may be the reason.
-- Patriot mode added.
 
 ## 1.6.0
 - Live mode added: camera controls, live picture, answer panel with alternatives, process of elimination, flip for a second look.
