@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.3.0"  # the interface checks it carries the same number
+VERSION = "2.4.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -604,13 +604,13 @@ LIVE = LiveControl()
 # How sure the program is per kind of crown: its success rate on the training pictures seen so
 # far (second training set, one picture per crown). Updated with each version; during a training
 # session today's answers are blended in.
-TRAIN_FOCUS = [  # second training set + first training-mode batch (21 Dec)
+TRAIN_FOCUS = [  # second training set + both training-mode batches of 21 Dec
     ("nofile", "Crowns without an STL file", 0.11),
-    ("lookalike", "Look-alike crowns", 0.29),
+    ("lookalike", "Look-alike crowns", 0.32),
     ("small", "Front teeth and small crowns", 0.50),
-    ("multi", "Cases with several crowns", 0.68),
-    ("other", "Everyday crowns", 0.82),
-    ("bridge", "Bridges", 0.97),
+    ("multi", "Cases with several crowns", 0.70),
+    ("other", "Everyday crowns", 0.83),
+    ("bridge", "Bridges", 0.95),
 ]
 PRIOR_WEIGHT = 10  # the built-in rate counts like ten answers
 

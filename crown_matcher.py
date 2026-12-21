@@ -97,7 +97,7 @@ def rot_a_to_b(a, b):
     return np.eye(3) + vx + vx @ vx / (1.0 + c)
 
 
-def stable_poses(tris, min_prob=0.02, max_poses=8):
+def stable_poses(tris, min_prob=0.005, max_poses=14):
     """Rotations (3x3) that put the part on a stable resting facet of its convex hull, with a
     rough probability (solid angle of the facet seen from the centre of mass). Vectorised."""
     pts = np.unique(tris.reshape(-1, 3).round(3), axis=0)
@@ -266,7 +266,7 @@ class Candidate:
 
 def _cache_key(path):
     st = Path(path).stat()
-    return hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v4".encode()).hexdigest()[:16]
+    return hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v5".encode()).hexdigest()[:16]
 
 
 def _cached(path, cache_dir):
@@ -1019,6 +1019,139 @@ def _cand_info(lib, c, diff):
                 part_id=k.part_id, diff=round(float(diff), 3) if np.isfinite(diff) else None)
 
 
+# ===================================================================== the one matching logic
+# Photo mode, live mode and training mode find crowns differently (a board photo with four
+# markers, or a camera over an empty surface), but from the crown outlines onwards they share
+# exactly these functions: the size model, fitting the size to the crowns, scoring against the
+# STL files, and deciding (assignment, confidence, limits). An improvement here improves all.
+
+FOCAL_PX = {"live": 1370.0, "photo": 3000.0}  # focal length in pixels: the IPEVO at 4K / a phone camera
+
+
+class SizeModel:
+    """How large the camera sees a crown: a crown's outline sits h mm above the surface, nearer
+    the lens, so it looks bigger by 1 / (c0 - h * px_per_mm / focal_px). c0 covers how exactly the
+    marker was printed and placed; it's fitted to the crowns (fit_size)."""
+
+    def __init__(self, c0=1.0, px_per_mm=10.0, focal_px=FOCAL_PX["live"]):
+        self.c0, self.px_per_mm, self.focal_px = float(c0), float(px_per_mm), float(focal_px)
+
+    def scale(self, h):
+        return self.c0 - h * self.px_per_mm / self.focal_px
+
+    def key(self):
+        return (round(self.c0, 3), round(self.px_per_mm, 2), round(self.focal_px))
+
+
+def scaled_pool(pool, size, cache=None):
+    """The files with every resting outline enlarged as this camera sees it."""
+    key = (size.key(), len(pool), pool[0].file if pool else "")
+    if cache is not None and cache.get("key") == key:
+        return cache["pool"]
+    out = []
+    for c in pool:
+        poses = []
+        for k, (pr, sh) in enumerate(c.poses):
+            h = c.heights[k] if k < len(c.heights) else 3.0
+            f = 1.0 / max(0.5, size.scale(h))
+            m = cv2.resize(sh.mask, None, fx=f, fy=f, interpolation=cv2.INTER_NEAREST)
+            poses.append((pr, Shape(m, sh.cx * f, sh.cy * f, sh.area * f * f, sh.length * f, sh.width * f, sh.sig * f)))
+        out.append(Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, poses, c.masks, c.heights))
+    if cache is not None:
+        cache.update(key=key, pool=out)
+    return out
+
+
+def size_rows(sigs, pool):
+    """What the size fit needs per crown: its outline's energy and its best-rotation correlation
+    with every resting outline of every file (one batch of FFTs)."""
+    P, owner, _ = _pose_table(pool)
+    T = _SigTable(np.asarray(sigs), P, owner, len(pool))
+    return T.d2, T.cmax
+
+
+def fit_size(d2, cmax, pool, size, lo=0.85, hi=1.15):
+    """The base size c0 at which the crowns fit their best files best. Robust: the worst quarter
+    (crowns without a file, odd outlines) is left out of the score. None with fewer than 4."""
+    if len(d2) < 4:
+        return None
+    P, owner, _ = _pose_table(pool)
+    H = np.array([c.heights[k] if k < len(c.heights) else 3.0 for c in pool for k in range(len(c.poses))])
+    p2 = (P ** 2).sum(1)
+    hp = H * size.px_per_mm / size.focal_px
+
+    def quality(c0):
+        sc = (c0 - hp)[None, :]
+        ss = sc ** 2 * np.asarray(d2)[:, None] - 2 * sc * np.asarray(cmax) + p2[None, :]
+        best = np.sqrt(np.maximum(ss, 0) / NA).min(axis=1)
+        k = max(3, int(len(best) * 0.75))
+        return float(np.sort(best)[:k].mean())
+    grid = np.arange(lo, hi + 1e-9, 0.01)
+    c1 = grid[int(np.argmin([quality(c) for c in grid]))]
+    fine = np.arange(c1 - 0.012, c1 + 0.0121, 0.002)
+    return float(fine[int(np.argmin([quality(c) for c in fine]))])
+
+
+def crown_limits(ok_diff, ok_margin, shape, n_crowns, nviews=1):
+    """The difference a crown may have and the lead it needs to be accepted automatically.
+    One rule for every mode: a crown judged alone needs a clearer lead than one judged on a full
+    board, where the other crowns rule alternatives out (on the training pictures a single crown
+    needed 3x the board's lead before no wrong case was accepted); after turning it over, the
+    two sides together are far more telling."""
+    long_piece, small = shape.length > 15, is_small(shape)
+    if nviews >= 2:
+        d, m = ok_diff, ok_margin * 1.5
+    else:
+        alone = max(0.0, 1.0 - (n_crowns - 1) / 20.0)  # 1 for a single crown, 0 from 21 crowns on
+        d, m = ok_diff * (1 - 0.1 * alone), ok_margin * (1 + 2 * alone)
+    d, m = accept_limits(d, m, long_piece, small)
+    if long_piece and nviews < 2 and n_crowns <= 10:
+        # bridges from one side, few crowns: every right one in the training led by 0.09 or more
+        # with a difference up to 0.27; a bridge without a file came in at 0.31 / 0.065
+        d, m = min(d, 0.28), max(m, 0.09)
+    return d, m
+
+
+def unmatched_cost(shape, nviews=1, base=0.30):
+    """Above this outline difference a crown counts as having no file (bridges' outlines can't
+    be traced as tightly; two sides averaged are judged more strictly)."""
+    return base * (1.35 if shape.length > 15 else 1.0) * (0.8 if nviews >= 2 else 1.0)
+
+
+def judge(S, shapes, pool, ok_diff, ok_margin, nviews=None, Ccol=None, w_color=0.0):
+    """Decide for a set of crowns at once (a board, or the crowns on the surface): one-to-one
+    assignment to files with a 'no file' option, each match's confidence ("lead") = how much worse
+    the best assignment becomes if that crown may not have that case (other units of the same
+    case are interchangeable), and the status from crown_limits.
+    Returns per crown: dict(cand, diff, margin, status 'ok' / 'review' / 'none')."""
+    n = len(shapes)
+    nviews = nviews or [1] * n
+    if n == 0:
+        return []
+    cost = np.where(np.isfinite(S), S + (w_color * Ccol if Ccol is not None else 0.0), 10.0)
+    nf = len(pool)
+    unm = np.array([unmatched_cost(sh, nv) for sh, nv in zip(shapes, nviews)])
+    full = np.hstack([cost, np.repeat(unm[:, None], n, axis=1)])
+    rows, cols = linear_sum_assignment(full)
+    base = full[rows, cols].sum()
+    case_cols = {}
+    for k, c in enumerate(pool):
+        case_cols.setdefault(c.case, []).append(k)
+    out = [None] * n
+    for r, c in zip(rows, cols):
+        if c >= nf:
+            out[r] = dict(cand=None, diff=None, margin=0.0, status="none")
+            continue
+        f2 = full.copy()
+        f2[r, case_cols[pool[c].case]] = 50.0
+        a, b = linear_sum_assignment(f2)
+        margin = float(f2[a, b].sum() - base)
+        lim_d, lim_m = crown_limits(ok_diff, ok_margin, shapes[r], n, nviews[r])
+        ok = cost[r, c] <= lim_d and margin >= lim_m
+        out[r] = dict(cand=int(c), diff=float(S[r, c]), margin=margin, status="ok" if ok else "review")
+    return out
+
+
 def accept_limits(ok_diff, ok_margin, long_piece, small=False):
     """Bridges' outlines can't be traced as tightly, but they rarely look like each other: allow
     a larger difference, and ask for a clearer lead. Small and narrow crowns (front teeth) have
@@ -1036,51 +1169,52 @@ def is_small(shape):
 
 
 def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.02, use_color=True, n_alts=4,
-                 calibrate=True, unmatched=0.30, progress=None):
-    """Shape matching (+ optional shade). Scores are outline differences in mm (lower is
-    better). Each row carries the top alternatives so a reviewer can pick the right case when
-    the match isn't auto-accepted. Crowns with no fitting file come back UNMATCHED; one that
-    fits a file already taken by another crown just as well gets a note (a second copy?)."""
+                 calibrate=True, unmatched=0.30, progress=None, photo_px_per_mm=10.0):
+    """Photo mode: the shared matching logic (SizeModel, fit_size, scaled_pool, judge) applied to
+    every crown on the board at once, plus optional shade. Each row carries the top alternatives
+    for review. Crowns with no fitting file come back UNMATCHED; one that fits a file already
+    taken by another crown just as well gets a note (a second copy?)."""
     say = progress or (lambda text, f: None)
-    info = {"scale": 1.0, "offset_mm": 0.0}
-    if calibrate:
+    size = SizeModel(1.0, photo_px_per_mm, FOCAL_PX["photo"])
+    if calibrate and len(dets) >= 4:
         say("Checking the photo's scale against the files", 0.0)
-        sc, off = calibrate_scale(dets, lib)
-        info = {"scale": sc, "offset_mm": off}
-        dets = rescale_detections(dets, sc, off)
-    S, _ = shape_scores(dets, lib, progress=lambda k, n: say(f"Comparing crown {k} of {n} with the files", 0.15 + 0.6 * k / max(n, 1)))
+        d2, cmax = size_rows([d.shape.sig for d in dets], lib)
+        c0 = fit_size(d2, cmax, lib, size)
+        if c0 is not None:
+            size.c0 = c0
+    info = {"scale": round(size.c0, 3), "offset_mm": 0.0}
+    pool = scaled_pool(lib, size)
+    S, _ = shape_scores(dets, pool, progress=lambda k, n: say(f"Comparing crown {k} of {n} with the files", 0.15 + 0.6 * k / max(n, 1)))
     say("Working out the best match for every crown", 0.8)
+    shapes = [d.shape for d in dets]
+    as_dict = lambda res: {r: (j["cand"], j["diff"], j["margin"]) if j["cand"] is not None else None for r, j in enumerate(res)}
     learned = {}
     if use_color and not refs:  # pass 1 shape-only, then learn shade colours from confident matches
-        first = assign(dets, lib, S, np.zeros_like(S), 0.0, unmatched)
-        learned = learn_shade_refs(dets, lib, first, S)
+        learned = learn_shade_refs(dets, lib, as_dict(judge(S, shapes, pool, ok_diff, ok_margin)), S)
         refs = learned
     Ccol = color_costs(dets, lib, refs or {}) if use_color else np.zeros_like(S)
     wc = w_color if use_color else 0.0
-    result = assign(dets, lib, S, Ccol, wc, unmatched)
+    res = judge(S, shapes, pool, ok_diff, ok_margin, Ccol=Ccol, w_color=wc)
     cost = np.where(np.isfinite(S), S + wc * Ccol, np.inf)
-    owner_of = {res[0]: r for r, res in result.items() if res is not None}
+    owner_of = {j["cand"]: r for r, j in enumerate(res) if j["cand"] is not None}
     rows = []
     for r, d in enumerate(dets):
         order = [int(c) for c in np.argsort(cost[r]) if np.isfinite(cost[r, c])][:n_alts]
         alts = [_cand_info(lib, c, S[r, c]) for c in order]
-        res = result.get(r)
-        if res is None:
+        j = res[r]
+        if j["cand"] is None:
             row = dict(det=d.idx, status="UNMATCHED", case="", shade="", file="", nest_id="", part_id="",
                        diff=None, margin=0, cand=None, alts=alts, note="No matching STL file",
                        long=bool(d.shape.length > 15), small=is_small(d.shape))
             if order:
-                j = order[0]
-                other = owner_of.get(j)
-                if other is not None and S[r, j] <= ok_diff and S[r, j] - S[other, j] <= 0.01:
-                    row["note"] = f"Fits {lib[j].file} as closely as crown {dets[other].idx} - a second copy?"
+                k = order[0]
+                other = owner_of.get(k)
+                if other is not None and S[r, k] <= ok_diff and S[r, k] - S[other, k] <= 0.01:
+                    row["note"] = f"Fits {lib[k].file} as closely as crown {dets[other].idx} - a second copy?"
             rows.append(row)
             continue
-        c, _, margin = res
-        lim_d, lim_m = accept_limits(ok_diff, ok_margin, d.shape.length > 15, is_small(d.shape))
-        ok = S[r, c] <= lim_d and margin >= lim_m
-        rows.append(dict(_cand_info(lib, c, S[r, c]), det=d.idx, status="OK" if ok else "REVIEW",
-                         margin=round(float(margin), 3), alts=alts, note="", long=bool(d.shape.length > 15),
+        rows.append(dict(_cand_info(lib, j["cand"], S[r, j["cand"]]), det=d.idx, status="OK" if j["status"] == "ok" else "REVIEW",
+                         margin=round(j["margin"], 3), alts=alts, note="", long=bool(d.shape.length > 15),
                          small=is_small(d.shape)))
     matched = {row["cand"] for row in rows if row.get("cand") is not None}
     info["files_without_crown"] = [lib[j].file for j in range(len(lib)) if j not in matched]
@@ -1133,6 +1267,7 @@ def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, b
         f"photo {rinfo.get('photo_px_per_mm', '?')} px/mm)")
     open_masks(lib, tex if textured else 0.0)
     rows, S, learned, minfo = run_matching(dets, lib, refs=refs, use_color=use_color, ok_diff=ok_diff,
+                                           photo_px_per_mm=float(rinfo.get("photo_px_per_mm") or 10.0),
                                            ok_margin=ok_margin, calibrate=calibrate,
                                            progress=lambda text, f: say(text, 0.63 + 0.37 * f))
     info = dict(rinfo, **minfo, textured=textured)

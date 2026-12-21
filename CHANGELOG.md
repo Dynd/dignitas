@@ -2,6 +2,13 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.4.0
+- One matching logic for every mode: photo mode, live mode and training mode now share the same size model, size fit, scoring and decision rules (one set of functions), so any improvement reaches all three. Live and training mode already ran the same code; photo mode had its own older version of the size and decision steps.
+- Photo mode gains from that: the size now allows for how high each crown stands above the markers, and is fitted to the crowns on the board. On the board photo: 57 crowns matched automatically instead of 40, the known crowns still right and none confirmed wrongly.
+- From the second training-mode batch: both crowns the program missed (1928819 and a bridge, 1930449) were lying in less usual positions that it didn't consider. It now also tries resting positions down to 0.5 % likely (up to 14 per file). Replaying the training data: second batch 19 of 19 right (was 17), first batch 51 of 61 (was 50), the second training set 93 of 166 (was 88), still with no crown confirmed wrongly. The outlines are prepared once more after updating.
+- Every Browse button now opens the Windows dialog; the program's own folder window is gone.
+- Training mode: 'How sure the program is' includes the second batch.
+
 ## 2.3.0
 - Training mode: a correction now always shows on screen. When the right case's STL files weren't in the chosen dates, the program kept showing its wrong answer (also after a restart) - that is what happened with 1929193 (shown as 1930248) and 1929461 (shown as 1930448). It now looks the case up by name in the STL folders, also outside the dates, uses those files from then on (the next picture of that crown was then recognised) and copies them to the training folder; if no file exists, it says so.
 - Training mode: samples.csv also records whether the right case was in the chosen dates, where it ranked among the program's suggestions, the five closest cases and how many files were in the dates; the file of the case the program mistook it for is copied too. This makes each batch far more useful for improving the program.

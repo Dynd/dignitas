@@ -32,7 +32,6 @@ import numpy as np
 import crown_matcher as cm
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
-SINGLE_VIEW_LEAD = float(os.environ.get("CM_SINGLE_VIEW_LEAD", 3.0))  # one side seen: the lead needed, times the usual
 FOCAL_PX = 1370.0  # the IPEVO's focal length in pixels at 4K, fitted on the second set of training pictures
 
 
@@ -380,7 +379,7 @@ class LiveSession:
         # FOCAL_PX is the camera's focal length in pixels, fitted on the training pictures; c0
         # covers how exactly the marker was printed and keeps learning from confirmed crowns.
         self.scale_corr = 1.0   # c0
-        self._spool_key, self._spool = None, {}
+        self._spool_cache = {}
         # The size is also fitted to the crowns themselves, so the program copes with set-ups that
         # change (mat raised or lowered, camera moved, marker not quite on the mat's level): after
         # a few crowns, the base size that makes the session's crowns fit their files best is used.
@@ -879,24 +878,14 @@ class LiveSession:
         taken.discard(keep_file)
         return [c for c in self.pool_all if c.file not in taken]
 
-    def _pose_scale(self, h):
-        return self.scale_corr - h * self.px_per_mm / FOCAL_PX
+    def _size(self):
+        return cm.SizeModel(self.scale_corr, self.px_per_mm, FOCAL_PX)
 
     def _scaled_pool(self, pool):
-        """The pooled files with every resting outline enlarged as this camera would see it."""
-        key = (round(self.scale_corr, 3), round(self.px_per_mm, 2), len(self.pool_all))
-        if key != self._spool_key:
-            spool = {}
-            for c in self.pool_all:
-                poses = []
-                for k, (p, sh) in enumerate(c.poses):
-                    h = c.heights[k] if k < len(c.heights) else 3.0
-                    f = 1.0 / max(0.5, self._pose_scale(h))
-                    m = cv2.resize(sh.mask, None, fx=f, fy=f, interpolation=cv2.INTER_NEAREST)
-                    poses.append((p, cm.Shape(m, sh.cx * f, sh.cy * f, sh.area * f * f, sh.length * f, sh.width * f, sh.sig * f)))
-                spool[c.file] = cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, poses, c.masks, c.heights)
-            self._spool, self._spool_key = spool, key
-        return [self._spool[c.file] for c in pool]
+        """The pooled files as this camera sees them (shared core: cm.scaled_pool)."""
+        spool = cm.scaled_pool(self.pool_all, self._size(), cache=self._spool_cache)
+        by = {c.file: c for c in spool}
+        return [by[c.file] for c in pool]
 
     def _score(self, d, pool):
         """Outline difference to every pooled file, best first: [(candidate, diff)]."""
@@ -908,32 +897,17 @@ class LiveSession:
         order = np.argsort(S[0])
         return [(pool[j], float(S[0, j])) for j in order if np.isfinite(S[0, j])]
 
-    def _decide(self, ranked, long_piece, exclude=(), nviews=1, small=False):
-        """Best file (not taken by another crown on the surface), its lead over the best
-        different case (or over 'no file'), and a status.
-
-        One view of a single crown is judged more strictly than a whole board (no other crowns
-        to rule alternatives out): on the training photos a lead of 0.06 mm was needed before no
-        wrong case was accepted. After the crown is turned over, the two views together are
-        far more telling, so the usual lead applies again."""
-        ok_diff, ok_margin = self.limits
-        if nviews >= 2:
-            ok_margin = ok_margin * 1.5
-        else:
-            ok_diff, ok_margin = ok_diff * 0.9, ok_margin * SINGLE_VIEW_LEAD
-        ok_diff, ok_margin = cm.accept_limits(ok_diff, ok_margin, long_piece, small)
-        if long_piece and nviews < 2:
-            # bridges from one side: on the second training set every right one led by 0.09 or
-            # more with a difference up to 0.27; a bridge without a file came in at 0.31 / 0.065
-            ok_diff, ok_margin = min(ok_diff, 0.28), max(ok_margin, 0.09)
-        unm = 0.30 * (1.35 if long_piece else 1.0) * (0.8 if nviews >= 2 else 1.0)
-        ranked = [(c, v) for c, v in ranked if c.file not in exclude]
-        if not ranked or ranked[0][1] > unm:
-            return None, 0.0, "none", ranked
-        best, diff = ranked[0]
-        alt = next((v for c, v in ranked[1:] if c.case != best.case), unm + 0.1)
-        margin = alt - diff
-        return best, margin, ("ok" if diff <= ok_diff and margin >= ok_margin else "review"), ranked
+    def _decide(self, ranked, shape, nviews=1, exclude=()):
+        """One crown on its own (shared core: cm.judge with one crown)."""
+        spool = self._scaled_pool(self._pool())
+        idx = {c.file: k for k, c in enumerate(spool)}
+        S = np.full((1, len(spool)), np.inf)
+        for c, v in ranked:
+            if c.file in idx and c.file not in exclude:
+                S[0, idx[c.file]] = v
+        j = cm.judge(S, [shape], spool, *self.limits, nviews=[nviews])[0]
+        best = spool[j["cand"]] if j["cand"] is not None else None
+        return best, j["margin"], j["status"], [(c, v) for c, v in ranked if c.file not in exclude]
 
     def _analyse(self, f):
         if self.bg_lab is None or (self.relearn and not self.tracks):
@@ -1068,18 +1042,7 @@ class LiveSession:
             return None
         d2 = np.array([r[0] for r in keep])
         cmax = np.array([r[1] for r in keep])
-        hp = H * self.px_per_mm / FOCAL_PX
-
-        def quality(c0):
-            sc = (c0 - hp)[None, :]
-            ss = sc ** 2 * d2[:, None] - 2 * sc * cmax + p2[None, :]
-            best = np.sqrt(np.maximum(ss, 0) / cm.NA).min(axis=1)
-            k = max(3, int(len(best) * 0.75))
-            return float(np.sort(best)[:k].mean())
-        grid = np.arange(0.85, 1.15, 0.01)  # the marker is never that far out
-        c1 = grid[int(np.argmin([quality(c) for c in grid]))]
-        fine = np.arange(c1 - 0.012, c1 + 0.0121, 0.002)
-        return float(fine[int(np.argmin([quality(c) for c in fine]))])
+        return cm.fit_size(d2, cmax, self.pool_all, self._size())
 
     def _size_update(self):
         est = self._size_fit()
@@ -1116,24 +1079,29 @@ class LiveSession:
         self.current = e
 
     def _settle(self):
-        """Give each crown on the surface its best file, without two crowns sharing a file:
-        the most clear-cut crowns choose first."""
-        order = []
-        for e in self.tracks:
-            if e["decision"] in ("confirmed", "nofile", "corrected"):
-                continue  # decided by the person: never overwritten
-            best, margin, status, _ = self._decide(e["_ranked"], e["length"] > 15, nviews=len(e["views"]), small=e.get("small", False))
-            order.append((margin, e))
-        taken = {e["file"] for e in self.tracks if e["decision"] == "confirmed" and e.get("file")}
-        for _, e in sorted(order, key=lambda t: -t[0]):
-            best, margin, status, ranked = self._decide(e["_ranked"], e["length"] > 15, exclude=taken, nviews=len(e["views"]), small=e.get("small", False))
+        """Give the crowns on the surface their files, all at once and without two crowns sharing a
+        file - with the same judge as photo mode (cm.judge), so confidence, limits and 'no file'
+        work exactly alike in every mode."""
+        todo = [e for e in self.tracks if e["decision"] not in ("confirmed", "nofile", "corrected")]  # decided by the person: kept
+        taken = {e["file"] for e in self.tracks if e["decision"] in ("confirmed", "corrected") and e.get("file")}
+        if not todo:
+            return
+        spool = self._scaled_pool(self._pool())
+        idx = {c.file: k for k, c in enumerate(spool)}
+        S = np.full((len(todo), len(spool)), np.inf)
+        for i, e in enumerate(todo):
+            for c, v in e["_ranked"]:
+                if c.file in idx and c.file not in taken:
+                    S[i, idx[c.file]] = v
+        res = cm.judge(S, [e["_det"].shape for e in todo], spool, *self.limits, nviews=[len(e["views"]) for e in todo])
+        for e, j in zip(todo, res):
+            ranked = [(c, v) for c, v in e["_ranked"] if c.file not in taken]
+            best = spool[j["cand"]] if j["cand"] is not None else None
             best = self._other_unit(e, best, ranked)
             e.update(file=best.file if best else "", case=best.case if best else "", shade=best.shade if best else "",
-                     diff=round(ranked[0][1], 3) if ranked else None, margin=round(margin, 3), status=status,
+                     diff=round(ranked[0][1], 3) if ranked else None, margin=round(j["margin"], 3), status=j["status"],
                      alts=[dict(file=c.file, case=c.case, shade=c.shade, diff=round(v, 3)) for c, v in ranked[:5]])
-            if best:
-                taken.add(best.file)
-            if status == "ok" and not e.get("_counted"):
+            if j["status"] == "ok" and not e.get("_counted"):
                 e["_counted"] = True
                 self.identified += 1
                 self.log(f"Live: crown {e['id']} identified as {e['case']} ({e['file']})")

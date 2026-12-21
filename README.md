@@ -98,6 +98,10 @@ A case can have several crowns, one STL file each, e.g. `A1 1 1929662.stl` and `
 - **Photo mode:** the notice at the bottom right lists the cases that are missing a crown and which file wasn't found; a selected crown shows "2 of 3 found on this board" and the missing file; searching a case says how many of its crowns are missing.
 - **Live mode:** the answer says "This case has 2 crowns: 1 seen so far", and Recent crowns shows 1/2.
 
+## One matching logic
+
+Photo mode, live mode and training mode find the crowns differently (a board photo with four markers, or a camera over an empty surface), but from the crown outlines onwards they use exactly the same functions in `crown_matcher.py`: the size model (how much larger a crown looks the higher its outline sits above the surface), fitting the size to the crowns, comparing outlines with every resting position of every STL file, and the judge that decides (one-to-one assignment, confidence as the lead, limits for bridges and front teeth, 'no file'). A crown judged alone needs a clearer lead than one judged on a full board, by one rule for all modes. Improvements to matching therefore always reach every mode.
+
 ## Selecting crowns in photo mode
 
 When crowns are selected, searched or shown as a case group, everything else on the photo is blurred and darkened, except a margin of about 9 mm around each selected crown, so they stand out but you can still see where they lie on the board. This spotlight can be switched off under Advanced → Spotlight the selection.
@@ -129,7 +133,7 @@ After pressing Match crowns, the bar under the button shows what the program is 
 
 ## Choosing folders
 
-Browse opens the program's own folder browser: drives and common folders as shortcuts, a path box you can type or paste into, and a filter. It opens network folders with thousands of files quickly. The standard Windows dialog is still available from the browser's "Windows dialog" button.
+Every Browse button opens the Windows dialog (shown from inside the program, so it opens at once). You can also type or paste a path into the box.
 
 ## Results and notices
 
