@@ -2,6 +2,15 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.3.0
+- Training mode: a correction now always shows on screen. When the right case's STL files weren't in the chosen dates, the program kept showing its wrong answer (also after a restart) - that is what happened with 1929193 (shown as 1930248) and 1929461 (shown as 1930448). It now looks the case up by name in the STL folders, also outside the dates, uses those files from then on (the next picture of that crown was then recognised) and copies them to the training folder; if no file exists, it says so.
+- Training mode: samples.csv also records whether the right case was in the chosen dates, where it ranked among the program's suggestions, the five closest cases and how many files were in the dates; the file of the case the program mistook it for is copied too. This makes each batch far more useful for improving the program.
+- From the first training-mode batch (61 answers; 44 right, and 44 of 52 when the right file was in the dates): the size fitted to the crowns can no longer jump far in one go. In that session it once jumped from 0.94 to 1.25 for two crowns, which were then both wrong.
+- Training mode: 'How sure the program is' now also includes that batch (everyday crowns 82%, bridges 97%, look-alikes 29%, crowns without a file in the dates 11%).
+- Live mode: new picture warning 'Cut markers' when markers are still on the print sheet (several markers in view, or white paper reaching well beyond the marker's own border).
+- Print markers: the sheet, the button's tooltip and the message now say that photo mode needs all four markers and live mode needs only one, cut out.
+- No sideways scroll bar any more: long messages and paths wrap, buttons shrink to fit ('Take photo…'), and the side panels can never scroll sideways.
+
 ## 2.2.0
 - Camera: settings (focus, exposure) are now only changed between two pictures, on the thread that reads them - changing them from another thread at start-up could make the camera crash or disconnect.
 - STL preparation could hang on its last file after the dates were changed: the helper processes are now kept for the program's whole life instead of being restarted, and a file that can't be read within a minute is skipped (and named in the Audit) instead of waiting for ever.

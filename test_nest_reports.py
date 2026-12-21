@@ -60,6 +60,7 @@ def main():
     tmp = Path(tempfile.mkdtemp())
     rng = np.random.default_rng(3)
     today = date.today()
+    today -= timedelta(days=(today.weekday() - 2) % 7)  # a Wednesday: the workday window then never spans a weekend
     at = lambda d, h: datetime.combine(d, datetime.min.time()) + timedelta(hours=h)
     try:
         # 1. file names
@@ -117,6 +118,8 @@ def main():
                     [("P-006-4003", "OM1 1 1925003.stl"), ("P-006-4004", "OM1 2 1925003.stl"),  # one case, two crowns
                      ("P-006-4005", "OM1 1925004.stl")])   # no STL from those days
         shutil.copy(reports / "b" / "N-001-6002.pdf", reports / "N-001-6002 copy.pdf")  # duplicate
+        for f in (reports / "a" / "N-001-6001.pdf", reports / "b" / "N-001-6002.pdf", reports / "N-001-6002 copy.pdf"):
+            stamp(f, yday)  # saved the day before the chosen day
         old = at(today - timedelta(days=10), 10)
         text_report(reports / "N-001-5000.pdf", "N-001-5000", "B1", old, [("P-006-3000", "B1 1923000.stl")])
         stamp(reports / "N-001-5000.pdf", old)

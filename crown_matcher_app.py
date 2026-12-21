@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.2.0"  # the interface checks it carries the same number
+VERSION = "2.3.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -604,13 +604,13 @@ LIVE = LiveControl()
 # How sure the program is per kind of crown: its success rate on the training pictures seen so
 # far (second training set, one picture per crown). Updated with each version; during a training
 # session today's answers are blended in.
-TRAIN_FOCUS = [
-    ("nofile", "Crowns without an STL file", 0.20),
-    ("lookalike", "Look-alike crowns", 0.27),
+TRAIN_FOCUS = [  # second training set + first training-mode batch (21 Dec)
+    ("nofile", "Crowns without an STL file", 0.11),
+    ("lookalike", "Look-alike crowns", 0.29),
     ("small", "Front teeth and small crowns", 0.50),
     ("multi", "Cases with several crowns", 0.68),
-    ("other", "Everyday crowns", 0.71),
-    ("bridge", "Bridges", 0.96),
+    ("other", "Everyday crowns", 0.82),
+    ("bridge", "Bridges", 0.97),
 ]
 PRIOR_WEIGHT = 10  # the built-in rate counts like ten answers
 
@@ -655,6 +655,41 @@ def train_focus():
     return {"items": items}
 
 
+def find_case_files(folders, case, limit=12):
+    """STL files of one case, by name, in the STL folders - also outside the chosen dates. On
+    Windows the folder is asked for "*<case>*.stl" directly, so only matching names come back
+    (the folder's other files aren't listed)."""
+    found = []
+    for folder in folders:
+        try:
+            if os.name == "nt":
+                import ctypes
+                from ctypes import wintypes
+
+                class WFD(ctypes.Structure):
+                    _fields_ = [("attr", wintypes.DWORD), ("c", wintypes.FILETIME), ("a", wintypes.FILETIME), ("w", wintypes.FILETIME),
+                                ("sh", wintypes.DWORD), ("sl", wintypes.DWORD), ("r0", wintypes.DWORD), ("r1", wintypes.DWORD),
+                                ("name", ctypes.c_wchar * 260), ("alt", ctypes.c_wchar * 14)]
+                k32 = ctypes.windll.kernel32
+                k32.FindFirstFileW.restype = wintypes.HANDLE
+                wfd = WFD()
+                h = k32.FindFirstFileW(str(Path(folder) / f"*{case}*.stl"), ctypes.byref(wfd))
+                if h in (None, wintypes.HANDLE(-1).value):
+                    continue
+                try:
+                    while True:
+                        found.append(Path(folder) / wfd.name)
+                        if len(found) >= limit or not k32.FindNextFileW(h, ctypes.byref(wfd)):
+                            break
+                finally:
+                    k32.FindClose(h)
+            else:
+                found += sorted(Path(folder).glob(f"*{case}*.stl"))[:limit]
+        except OSError:
+            continue
+    return [f for f in found if (m := cm.parse_filename(f.name)) and m[1] == case]
+
+
 def train_answer(body):
     """Training mode: the person says whether the program's case is right (or types the right
     one). The camera picture, the right case's STL files and a line in samples.csv go to the
@@ -682,39 +717,65 @@ def train_answer(body):
     cm.imwrite(root / "pictures" / name, frame, 92)
     if sess.bg_lab is not None and not (root / "pictures" / "empty surface.jpg").exists():
         cm.imwrite(root / "pictures" / "empty surface.jpg", cv2.cvtColor(sess.bg_lab, cv2.COLOR_LAB2BGR), 92)
-    copied = []
+    copied, outside = [], []
     paths = getattr(LIVE, "paths", {})
+    in_dates = truth == "nofile" or any(c.case == truth for c in sess.pool_all)
+    if truth != "nofile" and not in_dates:
+        # the right case's files aren't in the chosen dates: look for them by name, use them from
+        # now on (so this crown can be recognised next time) and keep a copy for training
+        dirs = stl_folders(load_settings())
+        outside = find_case_files(dirs, truth)
+        if outside:
+            lib = cm.build_library(outside[0].parent, cache_dir=CACHE_DIR, files=outside)
+            with sess.lock:
+                sess.pool_all += [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks), list(c.heights))
+                                  for c in lib if all(x.file != c.file for x in sess.pool_all)]
+                sess.textured = None if sess.textured is None else sess.textured
+            for f in outside:
+                paths[f.name] = f
+            if sess.textured is not None:
+                cm.open_masks([c for c in sess.pool_all if c.case == truth], 1.5 if sess.textured else 0.0)
+    wanted = {truth} | ({said} if said and not correct else set())  # the right case, and what it was mistaken for
     for c in sess.pool_all:
-        if c.case == truth and c.file in paths and not (root / "stl" / c.file).exists():
+        if c.case in wanted and c.file in paths and not (root / "stl" / c.file).exists():
             with contextlib.suppress(OSError):
                 shutil.copy2(paths[c.file], root / "stl" / c.file)
                 copied.append(c.file)
+    top = "; ".join(f"{a['case']} {a['diff']}" for a in (e.get("alts") or [])[:5])
+    rank = next((k + 1 for k, a in enumerate(e.get("alts") or []) if a["case"] == truth), "")
     new = not (root / "samples.csv").exists()
     with open(root / "samples.csv", "a", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         if new:
             w.writerow(["time", "picture", "program said", "right case", "program right", "program's file",
-                        "outline difference", "lead", "crown length mm", "pixels per mm", "size base", "kind"])
+                        "outline difference", "lead", "crown length mm", "pixels per mm", "size base", "kind",
+                        "right case in the dates", "rank of right case", "closest 5", "files in the dates"])
         per_case = {}
         for c in sess.pool_all:
             per_case.setdefault(c.case, []).append(c.file)
         w.writerow([datetime.now().strftime("%H:%M:%S"), name, said or "no file", truth, "yes" if correct else "no", said_file,
                     e.get("diff", ""), e.get("margin", ""), e.get("length", ""), round(sess.px_per_mm, 2), round(sess.scale_corr, 3),
-                    crown_category(e, truth, per_case)])
+                    crown_category(e, truth if in_dates else "nofile", per_case), "yes" if in_dates else ("no - found outside the dates" if outside else "no - no STL file found"),
+                    rank, top, len(sess.pool_all)])
     try:
         if correct and said_file:
             sess.confirm(e["id"], file=said_file)
         elif truth != "nofile" and any(c.case == truth for c in sess.pool_all):
             sess.confirm(e["id"], case=truth)
-        else:
             with sess.lock:
-                e["decision"] = "nofile"
+                e["decision"] = "confirmed"
+        else:
+            with sess.lock:  # shown as the right case anyway, so the screen never keeps the wrong one
+                e.update(case="" if truth == "nofile" else truth, file="", status="none", decision="corrected")
     except RuntimeError:
-        pass
+        with sess.lock:
+            e.update(case=truth if truth != "nofile" else "", file="", status="none", decision="corrected")
+    note = "" if in_dates else (f" Its STL file{'s were' if len(outside) > 1 else ' was'} outside the chosen dates; now included."
+                                if outside else " No STL file for this case was found in the STL folders.")
     JOB.say(line=f"Training: {name} saved - program said {said or 'no file'}, " + ("right" if correct else f"right case {truth}")
-                 + (f"; copied {', '.join(copied)}" if copied else ""))
+                 + (f"; copied {', '.join(copied)}" if copied else "") + note)
     total = sum(1 for _ in open(root / "samples.csv", encoding="utf-8")) - 1
-    return {"saved": name, "folder": str(root), "count": total, "copied": copied}
+    return {"saved": name, "folder": str(root), "count": total, "copied": copied, "case": truth, "note": note.strip()}
 
 
 class CameraForPhoto:

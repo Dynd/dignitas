@@ -32,6 +32,7 @@ import numpy as np
 import crown_matcher as cm
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
+SINGLE_VIEW_LEAD = float(os.environ.get("CM_SINGLE_VIEW_LEAD", 3.0))  # one side seen: the lead needed, times the usual
 FOCAL_PX = 1370.0  # the IPEVO's focal length in pixels at 4K, fitted on the second set of training pictures
 
 
@@ -582,6 +583,29 @@ class LiveSession:
             self._render(f)
 
     # ---- picture health (passive: only says something when matching really suffers)
+    def _sheet_not_cut(self, f):
+        """Markers left on the print sheet: more than one marker in view (the sheet holds four), or
+        white paper reaching well beyond the marker's own small white border."""
+        half = cv2.resize(f, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        obs = cm.detect_markers(half)
+        if len(obs) >= 2:
+            return True
+        if not obs:
+            return False
+        c = next(iter(obs.values()))
+        side = float(np.mean([np.linalg.norm(c[k] - c[(k + 1) % 4]) for k in range(4)]))
+        g = cv2.cvtColor(half, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        ctr = c.mean(axis=0)
+        white = np.percentile(g[int(max(0, ctr[1] - side)):int(ctr[1] + side), int(max(0, ctr[0] - side)):int(ctr[0] + side)], 95)
+        # a ring from 1.0 to 1.6 marker sides out from the centre: on a cut marker that's the mat
+        yy, xx = np.mgrid[0:g.shape[0], 0:g.shape[1]]
+        d = np.maximum(np.abs(xx - ctr[0]), np.abs(yy - ctr[1]))
+        ring = (d > 0.8 * side) & (d < 1.4 * side)  # the cut marker's own white border ends at ~0.63
+        if ring.sum() < 50:
+            return False
+        frac_white = float(np.mean(g[ring] > 0.8 * white))
+        return frac_white > 0.6
+
     def _check_health(self, f, moving):
         try:
             self.health = self._health(f, moving)
@@ -621,6 +645,13 @@ class LiveSession:
             if obs:
                 sides = [np.mean([np.linalg.norm(c[k] - c[(k + 1) % 4]) for k in range(4)]) * 2 for c in obs.values()]
                 self._marker_seen, self._marker_ppm = now, float(np.mean(sides) / self.marker_mm)
+        if getattr(self, "_marker_check_sheet", 0.0) < now - 3.0:
+            self._marker_check_sheet = now
+            self._uncut = self._sheet_not_cut(f)
+        if getattr(self, "_uncut", False):
+            return ("Cut markers", "alert", "The marker looks like it's still on the printed sheet: there is a large white area around it, "
+                    "or several markers are in view together. The white paper confuses the picture and the scale.",
+                    "Cut the marker out along its dashed line, keeping only its small white border, and stick it in a corner of the mat. Then press Calibrate.")
         seen = getattr(self, "_marker_seen", 0.0)
         if seen and now - seen < 8 and getattr(self, "_marker_ppm", 0.0):
             off = self._marker_ppm / self.px_per_mm - 1
@@ -889,7 +920,7 @@ class LiveSession:
         if nviews >= 2:
             ok_margin = ok_margin * 1.5
         else:
-            ok_diff, ok_margin = ok_diff * 0.9, ok_margin * 3.0
+            ok_diff, ok_margin = ok_diff * 0.9, ok_margin * SINGLE_VIEW_LEAD
         ok_diff, ok_margin = cm.accept_limits(ok_diff, ok_margin, long_piece, small)
         if long_piece and nviews < 2:
             # bridges from one side: on the second training set every right one led by 0.09 or
@@ -1031,8 +1062,12 @@ class LiveSession:
         if self._size_pool is None or len(self._size_rows) < 4:
             return None
         _, P, H, FP, p2 = self._size_pool
-        d2 = np.array([r[0] for r in self._size_rows.values()])
-        cmax = np.array([r[1] for r in self._size_rows.values()])
+        skip = {e["id"] for e in self.entries if e["decision"] in ("nofile", "corrected")}
+        keep = [r for k, r in self._size_rows.items() if k not in skip]
+        if len(keep) < 4:
+            return None
+        d2 = np.array([r[0] for r in keep])
+        cmax = np.array([r[1] for r in keep])
         hp = H * self.px_per_mm / FOCAL_PX
 
         def quality(c0):
@@ -1041,7 +1076,7 @@ class LiveSession:
             best = np.sqrt(np.maximum(ss, 0) / cm.NA).min(axis=1)
             k = max(3, int(len(best) * 0.75))
             return float(np.sort(best)[:k].mean())
-        grid = np.arange(0.80, 1.25, 0.01)
+        grid = np.arange(0.85, 1.15, 0.01)  # the marker is never that far out
         c1 = grid[int(np.argmin([quality(c) for c in grid]))]
         fine = np.arange(c1 - 0.012, c1 + 0.0121, 0.002)
         return float(fine[int(np.argmin([quality(c) for c in fine]))])
@@ -1050,6 +1085,11 @@ class LiveSession:
         est = self._size_fit()
         if est is None:
             return False
+        if len(self._size_est) >= 4:
+            med = float(np.median(self._size_est))
+            if abs(est - med) > 0.06:
+                return False  # an outlier (e.g. several pictures of a crown without a file): ignore it
+            est = float(np.clip(est, med - 0.03, med + 0.03))  # and move only gradually
         self._size_est = (self._size_est + [est])[-9:]
         new = float(np.median(self._size_est))
         changed = abs(new - self.scale_corr) > 0.004
@@ -1080,8 +1120,8 @@ class LiveSession:
         the most clear-cut crowns choose first."""
         order = []
         for e in self.tracks:
-            if e["decision"] in ("confirmed", "nofile"):
-                continue
+            if e["decision"] in ("confirmed", "nofile", "corrected"):
+                continue  # decided by the person: never overwritten
             best, margin, status, _ = self._decide(e["_ranked"], e["length"] > 15, nviews=len(e["views"]), small=e.get("small", False))
             order.append((margin, e))
         taken = {e["file"] for e in self.tracks if e["decision"] == "confirmed" and e.get("file")}

@@ -1266,7 +1266,9 @@ def marker_sheet_pdf(path, marker=30.0, page_w=215.9, page_h=279.4, board_inset=
         ops.append(_txt(x - q, y + marker + q + 5, 8, f"{names[i]}  (marker {i})", bold=True))
     steps = [
         "1.  Cut out each marker along the dashed line, keeping its white border. Don't cut into the black.",
-        "2.  Stick each one near the matching corner of the board, the same way up as on this sheet.",
+        "     Don't use the markers on the uncut sheet: the white paper around them confuses the camera.",
+        "2.  Photo mode: stick all four near the matching corners of the board, the same way up as on this sheet.",
+        "     Live mode needs only ONE marker (any of the four), flat in a corner of the camera's view.",
         "     Exact positions don't matter: the program works out where they are.",
         f"3.  Measure one marker across its dashed outline. It should be {outline:g} mm ({outline / 25.4:.2f} in).",
         "     If it isn't, enter what you measured in Crown Matcher under Advanced, Printed marker.",
