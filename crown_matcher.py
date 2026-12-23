@@ -1118,7 +1118,7 @@ def unmatched_cost(shape, nviews=1, base=0.30):
     return base * (1.35 if shape.length > 15 else 1.0) * (0.8 if nviews >= 2 else 1.0)
 
 
-def judge(S, shapes, pool, ok_diff, ok_margin, nviews=None, Ccol=None, w_color=0.0):
+def judge(S, shapes, pool, ok_diff, ok_margin, nviews=None, Ccol=None, w_color=0.0, prior=None):
     """Decide for a set of crowns at once (a board, or the crowns on the surface): one-to-one
     assignment to files with a 'no file' option, each match's confidence ("lead") = how much worse
     the best assignment becomes if that crown may not have that case (other units of the same
@@ -1128,7 +1128,8 @@ def judge(S, shapes, pool, ok_diff, ok_margin, nviews=None, Ccol=None, w_color=0
     nviews = nviews or [1] * n
     if n == 0:
         return []
-    cost = np.where(np.isfinite(S), S + (w_color * Ccol if Ccol is not None else 0.0), 10.0)
+    cost = np.where(np.isfinite(S), S + (w_color * Ccol if Ccol is not None else 0.0)
+                    + (np.asarray(prior)[None, :] if prior is not None else 0.0), 10.0)
     nf = len(pool)
     unm = np.array([unmatched_cost(sh, nv) for sh, nv in zip(shapes, nviews)])
     full = np.hstack([cost, np.repeat(unm[:, None], n, axis=1)])
@@ -1147,9 +1148,27 @@ def judge(S, shapes, pool, ok_diff, ok_margin, nviews=None, Ccol=None, w_color=0
         a, b = linear_sum_assignment(f2)
         margin = float(f2[a, b].sum() - base)
         lim_d, lim_m = crown_limits(ok_diff, ok_margin, shapes[r], n, nviews[r])
-        ok = cost[r, c] <= lim_d and margin >= lim_m
+        ok = S[r, c] <= lim_d and margin >= lim_m  # the outline itself must fit; the lead may include the reports' advantage
         out[r] = dict(cand=int(c), diff=float(S[r, c]), margin=margin, status="ok" if ok else "review")
     return out
+
+
+def puck_prior(pool, puck_of, sure_files, bonus=0.03, min_sure=2):
+    """Experimental (nesting reports): crowns sorted together come from the same few milled pucks.
+    Once at least two crowns are surely matched to files of one puck, that puck's other files get
+    a small advantage over look-alikes from elsewhere. Files not in any report are never put at a
+    disadvantage, so a report that failed to export does no harm. Returns a cost per file (<= 0)."""
+    if not puck_of:
+        return None
+    hits = {}
+    for f in sure_files:
+        pk = puck_of.get(str(f).lower())
+        if pk:
+            hits[pk] = hits.get(pk, 0) + 1
+    active = {pk for pk, n in hits.items() if n >= min_sure}
+    if not active:
+        return None
+    return np.array([-bonus if puck_of.get(c.file.lower()) in active else 0.0 for c in pool])
 
 
 def accept_limits(ok_diff, ok_margin, long_piece, small=False):
@@ -1169,7 +1188,7 @@ def is_small(shape):
 
 
 def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.02, use_color=True, n_alts=4,
-                 calibrate=True, unmatched=0.30, progress=None, photo_px_per_mm=10.0):
+                 calibrate=True, unmatched=0.30, progress=None, photo_px_per_mm=10.0, puck_of=None):
     """Photo mode: the shared matching logic (SizeModel, fit_size, scaled_pool, judge) applied to
     every crown on the board at once, plus optional shade. Each row carries the top alternatives
     for review. Crowns with no fitting file come back UNMATCHED; one that fits a file already
@@ -1195,6 +1214,9 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.0
     Ccol = color_costs(dets, lib, refs or {}) if use_color else np.zeros_like(S)
     wc = w_color if use_color else 0.0
     res = judge(S, shapes, pool, ok_diff, ok_margin, Ccol=Ccol, w_color=wc)
+    prior = puck_prior(pool, puck_of, [pool[j["cand"]].file for j in res if j["status"] == "ok"])
+    if prior is not None:  # second look with the pucks the sure matches came from
+        res = judge(S, shapes, pool, ok_diff, ok_margin, Ccol=Ccol, w_color=wc, prior=prior)
     cost = np.where(np.isfinite(S), S + wc * Ccol, np.inf)
     owner_of = {j["cand"]: r for r, j in enumerate(res) if j["cand"] is not None}
     rows = []
@@ -1245,7 +1267,7 @@ def shade_groups(dets, lib, refs, max_de=12.0):
 
 
 def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, background="auto",
-            use_color=False, ok_diff=0.18, ok_margin=0.02, calibrate=True, refs=None, log=print, progress=None):
+            use_color=False, ok_diff=0.18, ok_margin=0.02, calibrate=True, refs=None, log=print, progress=None, puck_of=None):
     """Photo + candidate files -> crowns, matches and notes. board_mm=(w, h) uses an entered
     board size; None measures the board from the markers. background: auto / plain / carbon.
     progress(text, fraction) reports the stage (fractions follow measured stage times)."""
@@ -1267,7 +1289,7 @@ def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, b
         f"photo {rinfo.get('photo_px_per_mm', '?')} px/mm)")
     open_masks(lib, tex if textured else 0.0)
     rows, S, learned, minfo = run_matching(dets, lib, refs=refs, use_color=use_color, ok_diff=ok_diff,
-                                           photo_px_per_mm=float(rinfo.get("photo_px_per_mm") or 10.0),
+                                           photo_px_per_mm=float(rinfo.get("photo_px_per_mm") or 10.0), puck_of=puck_of,
                                            ok_margin=ok_margin, calibrate=calibrate,
                                            progress=lambda text, f: say(text, 0.63 + 0.37 * f))
     info = dict(rinfo, **minfo, textured=textured)

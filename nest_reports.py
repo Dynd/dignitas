@@ -260,7 +260,7 @@ def scan_reports(folder, day, cache_file=None, progress=None, log=print, day_to=
         except OSError:
             pass
     log(f"{len(pdfs)} report PDFs dated around those days ({new} newly read{f', {failed} unreadable' if failed else ''}), "
-        f"{len(nests)} pucks")
+        f"{len(nests)} with STL file names")
     return nests
 
 
@@ -326,7 +326,7 @@ def build_entries(nests, stl_files, log=print):
             case = meta[1] if meta else part["case"]
             unit = meta[2] if meta else part["unit"]
             if shade_file and n.get("shade") and shade_file != n["shade"]:
-                note.append(f"shade mismatch: file {shade_file}, puck {n['shade']}")
+                note.append(f"shade mismatch: file {shade_file}, report {n['shade']}")
             row = dict(nest_id=n.get("nest_id", ""), part_id=part["part_id"], filename=name, case=case, unit=unit,
                        shade_puck=n.get("shade", ""), shade_file=shade_file, milled=n.get("nc_time", ""),
                        report=Path(n.get("source", "")).name, stl=str(path) if path else "",

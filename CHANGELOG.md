@@ -2,10 +2,15 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.5.6
+- Nesting reports (experimental) no longer ask anything and leave nothing out: once a couple of crowns are surely matched, the files milled together with them get a small advantage over look-alikes from elsewhere. Files missing from the reports are never put at a disadvantage, so a report that failed to export does no harm. On the training pictures of crowns in the sample reports, one more crown was confirmed automatically (9 instead of 8, none wrongly); the board photo is unchanged.
+- The choice that limited the candidates has been removed, and the settings file's location is no longer shown.
+- Calibrate: the camera no longer snaps out of focus after finding it. The focus it found is now kept when autofocus is switched off (many drivers jump back to an old focus position at that moment); if a camera still loses sharpness, its autofocus is simply left on.
+
 ## 2.5.0
-- Nesting reports (still experimental): read for photo, live and training mode alike; only PDFs are read, in every subfolder (.nc files are ignored); reports from any nesting software that list the STL file names work, and for Oqcam reports the puck number, shade and part numbers are read too. A new Puck choice under the dates limits the candidates to one puck. On the training pictures of crowns in your eight sample pucks: with all 242 STL files of those dates 14 of 17 were right first (9 confirmed automatically); with only the crown's own puck, 17 of 17 (14 automatically).
+- Nesting reports (still experimental): read for photo, live and training mode alike; only PDFs are read, in every subfolder (.nc files are ignored); reports from any nesting software that list the STL file names work.
 - 'Remove confirmed files from the list' is back under Advanced for every mode, off by default: a confirmed file isn't offered again this session (live mode: when the crown is taken away; photo mode: for the next photos).
-- Your choices are remembered in a settings file, now including the look (dark or light); Advanced shows where the file is.
+- Your choices are remembered, now including the look (dark or light).
 - Live mode: new picture warning 'Crown detail' when the crowns show no surface detail: washed out, too dark, or lit so evenly that cusps and fissures cast no shading.
 - 'Include crown anatomy' under Advanced (on by default): the groundwork for comparing cusps, fissures and the cavity with the STL file. It has no effect yet: the pictures so far show no surface detail to compare.
 

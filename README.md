@@ -44,7 +44,7 @@ Every live crown (identified, confirmed, taken away, cleared) is recorded in the
 
 `python test_live.py <STL folder> <folder with camera pictures> --marker-outline 35` replays camera pictures named after their case (e.g. `1927396 (1).jpg`, `1927396 (2).jpg`) as a live session and reports the results.
 
-The program always starts in photo mode. Your choices (look, folders, camera, options) are remembered in a settings file; Advanced shows where it is. See `CHANGELOG.md` (or ? → Changelog in the program) for what changed in each version.
+The program always starts in photo mode. Your choices (look, folders, camera, options) are remembered. See `CHANGELOG.md` (or ? → Changelog in the program) for what changed in each version.
 
 ## Settings
 
@@ -174,11 +174,9 @@ Every run and decision is recorded in the audit trail (see Settings → Audit Tr
 
 ## Nesting reports (experimental)
 
-Turn this on under Advanced and choose the folder with the nesting report PDFs. Every subfolder is searched; only PDF files are read (the .nc files next to them are ignored). Reports are read with OCR (Tesseract is included in the program).
+Turn this on under Advanced and choose the folder with the nesting report PDFs. Every subfolder is searched; only PDF files are read (the .nc files next to them are ignored). Reports are read with OCR (Tesseract is included in the program). Any nesting software whose reports list the STL file names works.
 
-The reports limit the candidates to the STL files listed in them for the chosen dates, in photo, live and training mode alike. Any nesting software whose reports list the STL file names works; for Oqcam reports the puck number, shade and part numbers are read too (other reports count as one puck per PDF).
-
-**Puck** (under the dates) narrows it further to one puck. Sorting one puck at a time leaves far fewer look-alikes: on the training pictures of crowns in eight sample pucks, the right case came first for 14 of 17 crowns with all 242 STL files of those dates, and for 17 of 17 with only the crown's own puck.
+The reports quietly help matching in photo, live and training mode alike: once a couple of crowns are surely matched, the files that were milled together with them get a small advantage over look-alikes from elsewhere. Nothing is asked and nothing is left out - files missing from the reports are never put at a disadvantage, so a report that failed to export does no harm.
 
 ## Building Crown Matcher.exe
 

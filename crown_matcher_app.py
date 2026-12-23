@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.5.0"  # the interface checks it carries the same number
+VERSION = "2.5.6"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -95,7 +95,7 @@ DEFAULTS = {
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
-    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": False, "puck": "", "anatomy": True,
+    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": False, "anatomy": True,
     "train_dir": str(Path.home() / "Documents" / "Crown Matcher training"),
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
@@ -574,7 +574,7 @@ class Reports:
             with self.lock:
                 if self.key == key:
                     self.nests, self.state = list(merged.values()), "ready"
-                    self.text = f"{len(merged)} pucks in the nesting reports"
+                    self.text = f"{len(merged)} nesting reports read"
         except Exception as e:
             with self.lock:
                 if self.key == key:
@@ -604,31 +604,18 @@ class Reports:
 REPORTS = Reports()
 
 
-def report_candidates(cfg, files, lib, d_from, d_to, say=lambda t: None, log=lambda m: None):
-    """The same in every mode: only the STL files listed in the nesting reports for these dates
-    (all pucks, or the one chosen under Puck), with puck and part numbers attached."""
+def report_pucks(cfg, files, d_from, d_to, say=lambda t: None, log=lambda m: None):
+    """Experimental: which STL files were milled together, from the nesting reports of these dates
+    ({file name: report id}). Only used to give the files milled together with surely matched
+    crowns a small advantage (cm.puck_prior); nothing is filtered out and nothing is asked."""
     rdir = str(cfg.get("reports_dir") or "").strip().strip('"')
-    nests = REPORTS.wait(rdir, d_from, d_to, say)
-    puck = str(cfg.get("puck") or "").strip()
-    if puck:
-        nests = [n for n in nests if n.get("nest_id") == puck]
-        if not nests:
-            raise RuntimeError(f"Puck {puck} isn't in the nesting reports for these dates.")
-    if not nests:
-        raise RuntimeError("No nesting reports were found for these dates.")
-    entries, rows = nr.build_entries(nests, files, log=log)
-    if not entries:
-        raise RuntimeError("None of the parts in the nesting reports match an STL file from these dates.")
-    by_name = {Path(e["stl"]).name.lower(): e for e in entries}
-    out = []
-    for c in lib:
-        e = by_name.get(c.file.lower())
-        if e:
-            out.append(cm.Candidate(c.file, c.shade, c.case, c.unit, e.get("nest_id", ""), e.get("part_id", ""),
-                                    list(c.poses), list(c.masks), list(c.heights)))
-    where = f"puck {puck}" if puck else f"{len(nests)} pucks"
-    log(f"Nesting reports: {len(out)} candidate files from {where}")
-    return out, rows
+    try:
+        nests = REPORTS.wait(rdir, d_from, d_to, say)
+    except RuntimeError as e:
+        log(f"Nesting reports not used: {e}")
+        return {}
+    entries, _ = nr.build_entries(nests, files, log=log) if nests else ([], [])
+    return {Path(e["stl"]).name.lower(): e.get("nest_id") or Path(e.get("report") or "").stem for e in entries}
 
 
 class LiveControl:
@@ -674,10 +661,11 @@ class LiveControl:
                 files, lib = PREP.get(dirs, day, lambda t, f: setattr(sess, "hint", t))
                 self.paths = {Path(p).name: Path(p) for p in files}
                 cfg = load_settings()
+                sess.puck_of = {}
                 if cfg.get("use_reports"):
                     d0, d1 = (date.fromisoformat(x) for x in day.split(".."))
-                    lib, _ = report_candidates(cfg, files, lib, d0, d1, say=lambda t: setattr(sess, "hint", t),
-                                               log=lambda m: JOB.say(line=m))
+                    sess.puck_of = report_pucks(cfg, files, d0, d1, say=lambda t: setattr(sess, "hint", t),
+                                                log=lambda m: JOB.say(line=m))
                 sess.set_pool(lib)
                 sess.hint = f"{len(lib)} STL files ready. Place a crown under the camera."
             except Exception as e:
@@ -1029,11 +1017,10 @@ def _run(job, cfg):
     job.say(line=f"{len(files)} STL files from {span} in {where}")
     if not files:
         raise RuntimeError(f"No STL files from {span} were found in {where}. Check the dates and the folders.")
-    if use_reports:  # experimental: keep only parts listed in the nesting reports (same as live mode)
+    puck_of = {}
+    if use_reports:  # experimental: the nesting reports help matching (same as live mode)
         job.say(stage="Reading nesting reports", progress=0.3)
-        lib, report_rows = report_candidates(cfg, files, lib, d_from, d_to, say=lambda t: job.say(stage=t),
-                                             log=lambda m: job.say(line=m))
-        job.notes = [f"{r['nest_id']}  {r['filename']}: {r['notes']}" for r in report_rows if r["notes"]]
+        puck_of = report_pucks(cfg, files, d_from, d_to, say=lambda t: job.say(stage=t), log=lambda m: job.say(line=m))
     if not lib:
         raise RuntimeError("None of those STL files has a 7-digit case number in its name.")
     if cfg.get("live_eliminate") and SESSION_CONFIRMED:
@@ -1063,7 +1050,7 @@ def _run(job, cfg):
                          px_per_mm=float(cfg["px_per_mm"]) if cfg["scale_mode"] == "fixed" else None,
                          background=cfg.get("background", "auto"), use_color=use_shade, refs=refs or None,
                          ok_diff=ok_diff, ok_margin=ok_margin, log=lambda m: job.say(line=m),
-                         progress=stage_say)
+                         progress=stage_say, puck_of=puck_of)
     except RuntimeError as e:
         raise RuntimeError(f"{e}. Make sure all four corner markers are in the photo.") from None
     rect, dets, rows, info = res["rect"], res["dets"], res["rows"], res["info"]
@@ -1229,7 +1216,7 @@ class Handler(BaseHTTPRequestHandler):
                 d0, d1 = cm.default_range()
                 saved = load_settings()
                 return self._send(200, dict(saved, mode="static", theme=saved.get("theme") if saved.get("theme") in ("dark", "light") else "dark",
-                                            settings_file=str(SETTINGS_FILE), day_from=str(d0), day_to=str(d1),
+                                            day_from=str(d0), day_to=str(d1),
                                             today=str(date.today()), version=VERSION))
             if u.path == "/api/job":
                 since = int(q.get("since", 0))

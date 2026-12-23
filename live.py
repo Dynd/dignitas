@@ -73,7 +73,9 @@ class CameraSource:
                 pass
         if self._lock_at is not None and time.time() >= self._lock_at:
             self._lock_at = None
+            self._sharp_before = sharpness(self._last) if getattr(self, "_last", None) is not None else None
             self._lock_now(None)
+            self._verify_at = time.time() + 1.0  # then check the picture is still as sharp
 
     def set_focus(self, percent):
         """Manual focus as a percentage of the camera's range (autofocus off)."""
@@ -95,11 +97,23 @@ class CameraSource:
         self._later(lambda: self._lock_now(focus))
 
     def _lock_now(self, focus=None):
-        """Fixed focus, exposure and white balance. Reading the current exposure and setting
-        it back switches DirectShow cameras to manual at today's value."""
+        """Fixed focus, exposure and white balance. The focus the camera just found is read first
+        and set back after autofocus is switched off: many drivers otherwise jump back to an old
+        manual focus position the moment autofocus goes off (the "snap" out of focus). Reading the
+        current exposure and setting it back switches DirectShow cameras to manual at today's value."""
+        pos = None
+        try:
+            pos = self.cap.get(cv2.CAP_PROP_FOCUS)
+        except cv2.error:
+            pass
         for prop, val in ((cv2.CAP_PROP_AUTOFOCUS, 0), (cv2.CAP_PROP_AUTO_WB, 0)):
             try:
                 self.cap.set(prop, val)
+            except cv2.error:
+                pass
+        if focus is None and pos is not None and pos > 0:
+            try:
+                self.cap.set(cv2.CAP_PROP_FOCUS, pos)
             except cv2.error:
                 pass
         try:
@@ -121,6 +135,18 @@ class CameraSource:
     def read(self):
         self._run_cmds()
         ok, frame = self.cap.read()
+        if ok:
+            self._last = frame
+            if getattr(self, "_verify_at", None) and time.time() >= self._verify_at:
+                self._verify_at = None
+                before = getattr(self, "_sharp_before", None)
+                if before and sharpness(frame) < 0.6 * before:
+                    # this camera loses its focus when autofocus is switched off: leave autofocus on
+                    try:
+                        self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)
+                    except cv2.error:
+                        pass
+                    self.af_kept_on = True
         if ok and self.want_lock and not self.locked:
             self.locked = True
             self.focus_then_lock()  # the first picture is here: focus, then lock
@@ -1125,7 +1151,10 @@ class LiveSession:
             for c, v in e["_ranked"]:
                 if c.file in idx and c.file not in taken:
                     S[i, idx[c.file]] = v
-        res = cm.judge(S, [e["_det"].shape for e in todo], spool, *self.limits, nviews=[len(e["views"]) for e in todo])
+        sure = [e["file"] for e in self.entries if e.get("file") and (e["decision"] in ("auto", "confirmed", "corrected")
+                                                                      or (e.get("status") == "ok" and e not in todo))]
+        prior = cm.puck_prior(spool, getattr(self, "puck_of", None), sure)  # experimental, nesting reports
+        res = cm.judge(S, [e["_det"].shape for e in todo], spool, *self.limits, nviews=[len(e["views"]) for e in todo], prior=prior)
         for e, j in zip(todo, res):
             ranked = [(c, v) for c, v in e["_ranked"] if c.file not in taken]
             best = spool[j["cand"]] if j["cand"] is not None else None
