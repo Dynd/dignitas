@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.5.8"  # the interface checks it carries the same number
+VERSION = "2.5.9"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -688,8 +688,8 @@ LIVE = LiveControl()
 # How sure the program is per kind of crown: its success rate on the training pictures seen so
 # far (second training set, one picture per crown). Updated with each version; during a training
 # session today's answers are blended in.
-TRAIN_FOCUS = [  # second training set + the training-mode batches of 21 and 23 Dec
-    ("nofile", "Crowns without an STL file", 0.11),
+TRAIN_FOCUS = [  # second training set + the training-mode batches of 21 and 23 Dec (incl. the large no-file batch)
+    ("nofile", "Crowns without an STL file", 0.20),
     ("lookalike", "Look-alike crowns", 0.35),
     ("small", "Front teeth and small crowns", 0.75),
     ("multi", "Cases with several crowns", 0.69),
@@ -1097,7 +1097,7 @@ def _run(job, cfg):
                          else (float(cfg["mat_w"]), float(cfg["mat_h"])),
                          marker=float(cfg["marker"]), margin=float(cfg["margin"]),
                          px_per_mm=float(cfg["px_per_mm"]) if cfg["scale_mode"] == "fixed" else None,
-                         background=cfg.get("background", "auto"), use_color=use_shade, refs=refs or None,
+                         background="auto", use_color=use_shade, refs=refs or None,  # the background is recognised by itself
                          ok_diff=ok_diff, ok_margin=ok_margin, log=lambda m: job.say(line=m),
                          progress=stage_say, puck_of=puck_of)
     except RuntimeError as e:

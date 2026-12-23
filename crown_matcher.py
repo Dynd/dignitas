@@ -1165,9 +1165,10 @@ def crown_limits(ok_diff, ok_margin, shape, n_crowns, nviews=1):
         d, m = ok_diff * (1 - 0.1 * alone), ok_margin * (1 + 2 * alone)
     d, m = accept_limits(d, m, long_piece, small)
     if long_piece and nviews < 2 and n_crowns <= 10:
-        # bridges from one side, few crowns: every right one in the training led by 0.09 or more
-        # with a difference up to 0.27; a bridge without a file came in at 0.31 / 0.065
-        d, m = min(d, 0.28), max(m, 0.09)
+        # bridges from one side, few crowns: every right one in the training that led by 0.09 or more
+        # had a difference up to 0.21; bridges without a file (big batch of 23 Dec) came in at
+        # 0.24-0.28 with leads up to 0.17 - so a bridge alone needs a difference of 0.22 or less
+        d, m = min(d, 0.22), max(m, 0.09)
     return d, m
 
 
@@ -1495,10 +1496,10 @@ def marker_sheet_pdf(path, marker=30.0, page_w=215.9, page_h=279.4, board_inset=
         ops.append(f"0.55 G 0.25 w [1.5 1.2] 0 d {x - q:.2f} {y - q:.2f} {outline:.2f} {outline:.2f} re S [] 0 d\n")
         ops.append(_txt(x - q, y + marker + q + 5, 8, f"{names[i]}  (marker {i})", bold=True))
     steps = [
-        "1.  Cut out each marker along the dashed line, keeping its white border. Don't cut into the black.",
-        "     Don't use the markers on the uncut sheet: the white paper around them confuses the camera.",
+        "1.  CUT ALONG THE DASHED LINE around each marker - not along the black square. The white border",
+        "     between the black square and the dashed line must stay on. Don't use markers on the uncut sheet.",
         "2.  Photo mode: stick all four near the matching corners of the board, the same way up as on this sheet.",
-        "     Live mode needs only ONE marker (any of the four), flat in a corner of the camera's view.",
+        "     Live and training mode need only ONE marker (any of the four), flat in a corner of the camera's view.",
         "     Exact positions don't matter: the program works out where they are.",
         f"3.  Measure one marker across its dashed outline. It should be {outline:g} mm ({outline / 25.4:.2f} in).",
         "     If it isn't, enter what you measured in Crown Matcher under Advanced, Printed marker.",

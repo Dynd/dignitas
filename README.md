@@ -17,7 +17,7 @@ Switch **Live** on in the top bar. The screen changes for working with a fixed c
 **Setting up (once per station)**
 
 1. Plug in the camera by USB and choose it under **Camera → Source** (choosing another camera while one runs switches to it straight away); cameras are listed by name, without opening them. If the list looks wrong (after plugging a camera in or out), press the round-arrow button next to it. Press **Start camera**. A 4K camera can take a while to deliver its first picture; the program tries DirectShow first, then Windows Media Foundation, and gives up after a minute with a message instead of hanging.
-2. Keep one printed marker - cut out, not on the print sheet; live mode needs only one - in a corner of the view, clear the surface and press **Calibrate** (it pulses after the camera starts until you do). In one go it lets the camera focus, locks focus and exposure, reads the scale from the marker and learns what the empty surface looks like. Press it again whenever the set-up changes. **Camera settings…** opens the driver's own controls.
+2. Keep one printed marker in a corner of the view - live mode needs only one (photo mode needs four). Cut it out along its dashed line, keeping the white border, not along the black square - clear the surface and press **Calibrate** (it pulses after the camera starts until you do). In one go it lets the camera focus, locks focus and exposure, reads the scale from the marker and learns what the empty surface looks like. Press it again whenever the set-up changes. **Camera settings…** opens the driver's own controls.
 3. Enter the marker's measured size under Advanced → Printed marker (the program also fits the size to the crowns, see Size below).
 4. The word under Calibrate says how the picture looks for matching ("Good", or e.g. "Too bright", "Blurry", "Too far", "Lighting", "Crown detail" when crowns show no surface detail, "Cut markers" when markers are still on the print sheet, "Marker" when the marker isn't visible, "Recalibrate" when the marker looks a different size because the camera moved). It only turns orange or red, and pulses slowly, when something really gets in the way; it never stops anything. Click it for what to do.
 
@@ -26,7 +26,7 @@ Under Advanced (live mode): **Camera resolution**, **Lock focus and exposure** (
 **Sorting**
 
 1. Place crowns under the camera, one or several at a time. When they're still, each one gets its outline, case number and row ("row 3xx") on the picture; the right side shows the latest one large, with closer alternatives.
-2. Turn orange outlines upside down to get a more accurate match: the program combines both sides. With **Remove confirmed files from the list** switched on, taking a crown away also confirms it.
+2. When a crown is orange, a prompt on the picture asks to turn it upside down: the program then combines both sides. With **Remove confirmed files from the list** switched on, taking a crown away also confirms it.
    - **Green:** matched; taking it away confirms it.
    - **Orange:** two cases are close. Turn it over, or click the right case.
    - **Red:** no STL file in the chosen dates fits it; the message says whether the dates may be the reason.

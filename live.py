@@ -392,6 +392,7 @@ class LiveSession:
         self.relearn = False
         self.focus_score = 0.0
         self.calibrated = False
+        self.sid = f"{time.time():.3f}"  # this camera session (crown numbers start again with each one)
         self.error = None
         self.eliminate = False   # confirmed files stay in the list unless this is switched on
         self.identified = 0      # counts crowns given a case (the interface reacts to it)
@@ -567,7 +568,7 @@ class LiveSession:
                     self.log(f"Live: scale set from the marker, {self.px_per_mm:.1f} px/mm")
                 except RuntimeError:
                     if not self.px_per_mm:
-                        self.status, self.hint = "Needs a marker", "Put one printed marker in a corner of the view, then press Calibrate."
+                        self.status, self.hint = "Needs a marker", "Put ONE printed marker (cut out along its dashed line) in a corner of the view, then press Calibrate. Live mode needs just one."
                         self._check_health(f, moving=False)
                         self._render(f)
                         continue
@@ -1285,7 +1286,11 @@ class LiveSession:
 
     # ---- output
     def _public(self, e):
-        return {k: v for k, v in e.items() if k not in ("views", "contour", "centre") and not k.startswith("_")} if e else None
+        if not e:
+            return None
+        out = {k: v for k, v in e.items() if k not in ("views", "contour", "centre") and not k.startswith("_")}
+        out["views"] = len(e.get("views") or [])  # how many sides have been seen
+        return out
 
     def state(self):
         with self.lock:
@@ -1317,7 +1322,7 @@ class LiveSession:
                         ms=round(self.timing * 1000), session_file=str(self.session_file),
                         source_done=bool(getattr(self.src, "done", False)), focus=self.get_focus(),
                         sharpness=round(self.focus_score), surface_learned=self.bg_lab is not None,
-                        scale_corr=round(self.scale_corr, 3), size_crowns=len(self._size_rows), identified=self.identified, error=self.error,
+                        scale_corr=round(self.scale_corr, 3), size_crowns=len(self._size_rows), identified=self.identified, error=self.error, sid=self.sid,
                         calibrated=self.calibrated, missing_cases=self._missing_cases(per_case),
                         nofile_count=sum(1 for e in self.entries if e["decision"] == "nofile"),
                         health=dict(zip(("word", "level", "detail", "advice"), self.health)), eliminate=self.eliminate)

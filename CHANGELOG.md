@@ -2,6 +2,15 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.5.9
+- Fixed: after restarting the camera during a training session, a crown could show as already saved and CORRECT / INCORRECT stayed greyed out (crown numbers start again with each camera start; answers are now kept per camera session).
+- From the large no-file batch (103 crowns without an STL file): the program never confirmed a single crown without a file automatically, but four bridges without a file would have been. A bridge judged alone now needs an outline difference of 0.22 or less before it's confirmed automatically; every right bridge so far stayed under 0.21. 'How sure the program is' now includes that batch.
+- Live mode: when a crown is orange, a clear prompt appears on the picture itself: turn this crown upside down for a better match.
+- Live mode says that only one marker is needed (photo mode needs four); the marker sheet, the Print markers button and its message say to cut along the dashed line, keeping the white border.
+- Recent crowns (live and training mode) shows the last three crowns, with no scroll bar; the small grey texts in the training panel are gone; 'size fitted' is no longer shown under the camera.
+- Simpler screens: no explanation text under Photo, Browse for the photo is an icon, 'Settings' instead of 'Camera settings', 'Usual dates' explains itself on hover (including that fewer days give more accurate results), no 'Good to know' in the help.
+- Advanced: the background choice is gone (recognised automatically), Scale reads 'Automatic', shorter descriptions, and the experimental options - shade matching, nesting reports and crown anatomy - are together at the bottom.
+
 ## 2.5.8
 - Training mode: when the program rightly says "No file", CORRECT can now be pressed (it was greyed out); the picture is saved as a crown without an STL file.
 - Training mode: every training session gets its own folder, named with the date and the time of its first answer (e.g. "Crown Matcher training 2026-12-23 1432"), so several sessions on one day no longer share a folder. A folder is only made once an answer is actually saved; opening Training without answering leaves nothing behind. The 500 MB warning counts the current session's folder.
