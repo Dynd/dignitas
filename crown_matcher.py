@@ -311,12 +311,55 @@ def _silhouettes(path, cache_dir):
     return masks, probs, heights
 
 
+SKIP_HOLIDAYS = True  # Advanced: "Skip holidays" (set from the settings)
+
+
+def _nth_weekday(year, month, weekday, n):
+    """The n-th given weekday of a month (n = -1: the last one)."""
+    import datetime as _dt
+    if n > 0:
+        d = _dt.date(year, month, 1)
+        d += _dt.timedelta(days=(weekday - d.weekday()) % 7)
+        return d + _dt.timedelta(weeks=n - 1)
+    d = _dt.date(year, month + 1, 1) - _dt.timedelta(days=1) if month < 12 else _dt.date(year, 12, 31)
+    return d - _dt.timedelta(days=(d.weekday() - weekday) % 7)
+
+
+def lab_holidays(year):
+    """The days a US dental lab is normally closed: New Year's Day, Memorial Day, Independence
+    Day, Labor Day, Thanksgiving and the day after, Christmas Day (a holiday on a Saturday is
+    observed on the Friday before, on a Sunday on the Monday after)."""
+    import datetime as _dt
+
+    def observed(d):
+        return d - _dt.timedelta(days=1) if d.weekday() == 5 else (d + _dt.timedelta(days=1) if d.weekday() == 6 else d)
+    thanks = _nth_weekday(year, 11, 3, 4)
+    return {observed(_dt.date(year, 1, 1)), _nth_weekday(year, 5, 0, -1), observed(_dt.date(year, 7, 4)),
+            _nth_weekday(year, 9, 0, 1), thanks, thanks + _dt.timedelta(days=1), observed(_dt.date(year, 12, 25))}
+
+
+def is_workday(d):
+    return d.weekday() < 5 and not (SKIP_HOLIDAYS and d in lab_holidays(d.year))
+
+
 def previous_workday(day):
     import datetime as _dt
     d = day - _dt.timedelta(days=1)
-    while d.weekday() >= 5:  # Saturday, Sunday
+    while not is_workday(d):  # weekends, and lab holidays unless switched off
         d -= _dt.timedelta(days=1)
     return d
+
+
+def smart_range(today=None, ages=(1, 2)):
+    """The Smart dates: the workdays `ages` back from today (1 = yesterday's workday). By default
+    yesterday's workday and the one before; the program learns the ages from the crowns it sees."""
+    import datetime as _dt
+    today = today or _dt.date.today()
+    days, d = {}, today
+    for k in range(1, max(ages) + 1):
+        d = previous_workday(d)
+        days[k] = d
+    return days[max(ages)], days[min(ages)]
 
 
 def latest_workday(day):
@@ -326,11 +369,12 @@ def latest_workday(day):
     return day
 
 
+SMART_AGES = (1, 2)  # learned per station (crown_matcher_app sets it from the settings)
+
+
 def default_range(today=None):
-    """The usual dates: yesterday's workday and the workday before it (Monday -> Thu, Fri)."""
-    import datetime as _dt
-    end = previous_workday(today or _dt.date.today())
-    return previous_workday(end), end
+    """The Smart dates (see smart_range): by default yesterday's workday and the one before."""
+    return smart_range(today, SMART_AGES)
 
 
 def day_window(day, day_to=None):
@@ -349,6 +393,23 @@ class Cancelled(Exception):
     """A newer request replaced this one (e.g. the dates were changed)."""
 
 
+def folder_date(name):
+    """A date in a folder's name ("2026-12-21", "20261221", "12-21-2026", "21.12.2026", "2026_12_21"),
+    or None. Case numbers (7 digits) are never taken for dates."""
+    import datetime as _dt
+    pats = [(r"(?<!\d)(20\d\d)[-_. ]?([01]\d)[-_. ]?([0-3]\d)(?!\d)", (1, 2, 3)),   # year month day
+            (r"(?<!\d)([0-3]?\d)\.([01]?\d)\.(20\d\d)(?!\d)", (3, 2, 1)),            # day.month.year
+            (r"(?<!\d)([01]?\d)[-_/]([0-3]?\d)[-_/](20\d\d)(?!\d)", (3, 1, 2))]        # month-day-year
+    for pat, (yi, mi, di) in pats:
+        m = re.search(pat, name)
+        if m:
+            try:
+                return _dt.date(int(m.group(yi)), int(m.group(mi)), int(m.group(di)))
+            except ValueError:
+                continue
+    return None
+
+
 def list_stl_files(folder, day, progress=None, day_to=None, cancelled=lambda: False):
     """STL files saved within day_window(day) (by file date), found without opening any file.
     Subfolders are searched, but a subfolder that hasn't changed since before the window can't
@@ -356,6 +417,7 @@ def list_stl_files(folder, day, progress=None, day_to=None, cancelled=lambda: Fa
     older STLs fast."""
     a, b = day_window(day, day_to)
     start, end = a.timestamp(), b.timestamp()
+    lo_d, hi_d = a.date() - __import__("datetime").timedelta(days=2), b.date() + __import__("datetime").timedelta(days=2)
     found, stack, seen = [], [str(folder)], 0
     while stack:
         d = stack.pop()
@@ -373,7 +435,13 @@ def list_stl_files(folder, day, progress=None, day_to=None, cancelled=lambda: Fa
                         progress(seen, len(found))
                 try:
                     if e.is_dir(follow_symlinks=False):
-                        if e.stat(follow_symlinks=False).st_mtime >= start and not e.name.startswith((".", "$")):
+                        if e.name.startswith((".", "$")):
+                            continue
+                        named = folder_date(e.name)
+                        if named is not None:  # a day folder (other labs keep one per day): go by its name
+                            if lo_d <= named <= hi_d:
+                                stack.append(e.path)
+                        elif e.stat(follow_symlinks=False).st_mtime >= start:
                             stack.append(e.path)
                     elif e.name.lower().endswith(".stl"):
                         if start <= e.stat(follow_symlinks=False).st_mtime < end:
@@ -1164,6 +1232,10 @@ def crown_limits(ok_diff, ok_margin, shape, n_crowns, nviews=1):
         alone = max(0.0, 1.0 - (n_crowns - 1) / 20.0)  # 1 for a single crown, 0 from 21 crowns on
         d, m = ok_diff * (1 - 0.1 * alone), ok_margin * (1 + 2 * alone)
     d, m = accept_limits(d, m, long_piece, small)
+    if long_piece:
+        # every right bridge on the board photo fitted within 0.27; a bridge whose file was
+        # missing fitted another bridge at 0.33 with a fair lead - so never above 0.30
+        d = min(d, 0.30)
     if long_piece and nviews < 2 and n_crowns <= 10:
         # bridges from one side, few crowns: every right one in the training that led by 0.09 or more
         # had a difference up to 0.21; bridges without a file (big batch of 23 Dec) came in at
@@ -1245,6 +1317,70 @@ def score_crowns(dets, pool, progress=None):
     return S, mm
 
 
+def _top_relief(tris_rot, ppm=5.0):
+    """Seen from above: is the middle of the visible surface lower than its rim (looking into the
+    cavity) or higher (the biting surface)? < 0 = cavity up."""
+    v = tris_rot.reshape(-1, 3)
+    pts = np.vstack([v, tris_rot.mean(1)])
+    x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
+    ix = np.round((x - x.min()) * ppm).astype(int) + 2
+    iy = np.round((y - y.min()) * ppm).astype(int) + 2
+    h = np.full((iy.max() + 3, ix.max() + 3), -1e9, np.float32)
+    np.maximum.at(h, (iy, ix), z)
+    m = (h > -1e8).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    h = np.where(h > -1e8, h, np.nan)
+    d = cv2.distanceTransform(m, cv2.DIST_L2, 3)
+    if d.max() < 3:
+        return 0.0
+    inner, rim = d > 0.55 * d.max(), (d > 0) & (d < 0.25 * d.max())
+    span = np.nanmax(h) - np.nanmin(h)
+    return float((np.nanmedian(h[inner]) - np.nanmedian(h[rim])) / max(span, 1e-3))
+
+
+def pose_positions(tris):
+    """How the crown lies in each resting position: "right side up" (biting surface up), "upside
+    down" (cavity up) or "on its side" (a profile view: clearly smaller outline than lying flat)."""
+    poses = stable_poses(tris)
+    rel, area = [], []
+    for _, R in poses:
+        rt = tris @ R.T
+        rel.append(_top_relief(rt))
+        area.append(float(np.count_nonzero(render_silhouette(rt))))
+    amax = max(area) if area else 1.0
+    return ["on its side" if a / amax < 0.72 else ("upside down" if r < -0.05 else "right side up") for r, a in zip(rel, area)]
+
+
+EXTRA_WORKDAYS = 3  # second look: at most this many workdays before the chosen dates
+
+
+def extra_range(d_from):
+    """The second look's days: up to EXTRA_WORKDAYS workdays before the chosen dates (never more)."""
+    d = d_from
+    for _ in range(EXTRA_WORKDAYS):
+        d = previous_workday(d)
+    import datetime as _dt
+    return d, d_from - _dt.timedelta(days=1)
+
+
+def second_look(base_ranked, extra_ranked, shape, ok_diff, ok_margin, n_crowns=1, nviews=1, better_by=0.03):
+    """A crown without a confident match in the chosen dates is also compared with the files of a
+    few earlier workdays (prepared in the background). A file from there is only taken if it fits
+    clearly better (by `better_by`) than anything in the chosen dates; then its status follows
+    crown_limits, with the lead counted against both. Returns (candidate, diff, lead, status) or None.
+    base_ranked / extra_ranked: [(candidate, cost)] best first."""
+    if not extra_ranked:
+        return None
+    c, e = extra_ranked[0]
+    base_best = base_ranked[0][1] if base_ranked else unmatched_cost(shape, nviews)
+    if e > min(base_best, unmatched_cost(shape, nviews)) - better_by:
+        return None
+    rivals = [v for x, v in base_ranked if x.case != c.case] + [v for x, v in extra_ranked[1:] if x.case != c.case]
+    lead = (min(rivals) if rivals else unmatched_cost(shape, nviews)) - e
+    lim_d, lim_m = crown_limits(ok_diff, ok_margin, shape, n_crowns, nviews)
+    return c, e, lead, ("ok" if e <= lim_d and lead >= lim_m else "review")
+
+
 def accept_limits(ok_diff, ok_margin, long_piece, small=False):
     """Bridges' outlines can't be traced as tightly, but they rarely look like each other: allow
     a larger difference, and ask for a clearer lead. Small and narrow crowns (front teeth) have
@@ -1262,7 +1398,7 @@ def is_small(shape):
 
 
 def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.02, use_color=True, n_alts=4,
-                 calibrate=True, unmatched=0.30, progress=None, photo_px_per_mm=10.0, puck_of=None):
+                 calibrate=True, unmatched=0.30, progress=None, photo_px_per_mm=10.0, puck_of=None, extra=None):
     """Photo mode: the shared matching logic (SizeModel, fit_size, scaled_pool, judge) applied to
     every crown on the board at once, plus optional shade. Each row carries the top alternatives
     for review. Crowns with no fitting file come back UNMATCHED; one that fits a file already
@@ -1291,6 +1427,22 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.0
     prior = puck_prior(pool, puck_of, [pool[j["cand"]].file for j in res if j["status"] == "ok"])
     if prior is not None:  # second look with the pucks the sure matches came from
         res = judge(S, shapes, pool, ok_diff, ok_margin, Ccol=Ccol, w_color=wc, prior=prior)
+    looked = {}
+    if extra:  # second look a few workdays further back, for crowns without a confident match
+        unsure = [r for r, j in enumerate(res) if j["status"] != "ok"]
+        if unsure:
+            say("Looking a few days further back for the unsure crowns", 0.85)
+            xpool = scaled_pool(extra, size)
+            X, _ = score_crowns([dets[r] for r in unsure], xpool)
+            used = set()
+            for i, r in enumerate(unsure):
+                base_ranked = [(lib[k], float(S[r, k])) for k in np.argsort(S[r]) if np.isfinite(S[r, k])][:6]
+                xr = [(extra[k], float(X[i, k])) for k in np.argsort(X[i]) if np.isfinite(X[i, k]) and extra[k].file not in used][:6]
+                got = second_look(base_ranked, xr, dets[r].shape, ok_diff, ok_margin, len(dets))
+                if got:
+                    c, e, lead, st = got
+                    used.add(c.file)
+                    looked[r] = (c, e, lead, st)
     cost = np.where(np.isfinite(S), S + wc * Ccol, np.inf)
     owner_of = {j["cand"]: r for r, j in enumerate(res) if j["cand"] is not None}
     rows = []
@@ -1298,6 +1450,13 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.0
         order = [int(c) for c in np.argsort(cost[r]) if np.isfinite(cost[r, c])][:n_alts]
         alts = [_cand_info(lib, c, S[r, c]) for c in order]
         j = res[r]
+        if r in looked:  # found a few workdays before the chosen dates
+            c, e, lead, st = looked[r]
+            rows.append(dict(det=d.idx, status="OK" if st == "ok" else "REVIEW", case=c.case, shade=c.shade, file=c.file,
+                             nest_id=c.nest_id, part_id=c.part_id, diff=round(e, 3), margin=round(lead, 3), cand=None, alts=alts,
+                             note="Found in a file from before the chosen dates", long=bool(d.shape.length > 15),
+                             small=is_small(d.shape), earlier=True))
+            continue
         if j["cand"] is None:
             row = dict(det=d.idx, status="UNMATCHED", case="", shade="", file="", nest_id="", part_id="",
                        diff=None, margin=0, cand=None, alts=alts, note="No matching STL file",
@@ -1341,7 +1500,8 @@ def shade_groups(dets, lib, refs, max_de=12.0):
 
 
 def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, background="auto",
-            use_color=False, ok_diff=0.18, ok_margin=0.02, calibrate=True, refs=None, log=print, progress=None, puck_of=None):
+            use_color=False, ok_diff=0.18, ok_margin=0.02, calibrate=True, refs=None, log=print, progress=None, puck_of=None,
+            extra=None):
     """Photo + candidate files -> crowns, matches and notes. board_mm=(w, h) uses an entered
     board size; None measures the board from the markers. background: auto / plain / carbon.
     progress(text, fraction) reports the stage (fractions follow measured stage times)."""
@@ -1363,7 +1523,7 @@ def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, b
         f"photo {rinfo.get('photo_px_per_mm', '?')} px/mm)")
     open_masks(lib, tex if textured else 0.0)
     rows, S, learned, minfo = run_matching(dets, lib, refs=refs, use_color=use_color, ok_diff=ok_diff,
-                                           photo_px_per_mm=float(rinfo.get("photo_px_per_mm") or 10.0), puck_of=puck_of,
+                                           photo_px_per_mm=float(rinfo.get("photo_px_per_mm") or 10.0), puck_of=puck_of, extra=extra,
                                            ok_margin=ok_margin, calibrate=calibrate,
                                            progress=lambda text, f: say(text, 0.63 + 0.37 * f))
     info = dict(rinfo, **minfo, textured=textured)

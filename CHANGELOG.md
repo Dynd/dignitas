@@ -2,6 +2,24 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.6.0
+- Smart dates: the 'Usual dates' button is replaced by Smart (on by default) and Manual. Smart picks the dates by itself: yesterday's workday and the one before, adjusted over time to how old the files of the surely matched crowns usually are (after 25 crowns, never fewer than 2 or more than 6 workdays). Changing the dates by hand switches to Manual; pressing Smart goes back. Learning only counts the crowns' file dates - nothing extra is searched or read.
+- Second look: a crown without a clear match in the chosen dates is also compared with the files of the 3 workdays before (no further). Those files are prepared in the background after the chosen dates, so nothing waits for them; a file from there is only taken if it fits clearly better, and the chosen dates stay as they were. In tests, crowns whose files were moved to the earlier days were found again (and marked as found by the second look); look-alikes stay to be checked.
+- Holidays: Smart skips the days a US lab is normally closed (New Year, Memorial Day, Independence Day, Labor Day, Thanksgiving and the day after, Christmas); 'Skip holidays' under Advanced switches this off.
+- Wider dates: when more workdays are chosen than Smart would, a note under the dates says roughly how much less often the right case comes first (e.g. '6 workdays, about 330 files: roughly 68% right first instead of 84%'). Worked out instantly from what the program already knows - no files are read.
+- STL folders with one folder per day (as other labs keep them): choose the main folder; folders named after a date are only opened when their date is in range, others are judged by their date as before.
+- Live mode: new picture checks 'Crowns touching', 'Dirty mat' (only for a really dirty mat) and 'Camera moved' (the marker more than 6 mm from where it was at Calibrate).
+- Bridges: never accepted automatically with an outline difference above 0.30, in any mode (a bridge whose file was missing had matched another bridge at 0.33 on the board photo).
+- Nesting reports (experimental, off by default): the reports folder is always shown, small, under the option.
+- Fixed: in training mode, restarting the camera while an answer was still being saved could mark the new session's first crown as already answered (the likely cause of the crown that couldn't be confirmed after a camera restart).
+
+## 2.5.10
+- Live mode: the picture check now shows every problem that applies at once (up to three, most serious first), each its own clickable word - for example 'Crown detail' and 'Crown at edge' together.
+- Live mode: new picture checks - 'Uneven light' (one part of the mat much brighter than another), 'Harsh light' (shiny spots washing out the crowns, or hard dark shadows next to them) and 'Crown at edge' (a crown at the very edge of the view, seen at an angle). They're lenient: your current set-ups don't trigger them.
+- Training mode: 'How sure the program is' also shows how sure it is per position - right side up, upside down and lying on its side - and, only when the dates are wider than usual, an estimate for that many files. samples.csv records each crown's position and whether the dates were wider than usual.
+- Fixed: a crown lying at the very edge of the picture could stop the empty surface from being learned.
+- 'How sure the program is' includes the 23 December afternoon batch.
+
 ## 2.5.9
 - Fixed: after restarting the camera during a training session, a crown could show as already saved and CORRECT / INCORRECT stayed greyed out (crown numbers start again with each camera start; answers are now kept per camera session).
 - From the large no-file batch (103 crowns without an STL file): the program never confirmed a single crown without a file automatically, but four bridges without a file would have been. A bridge judged alone now needs an outline difference of 0.22 or less before it's confirmed automatically; every right bridge so far stayed under 0.21. 'How sure the program is' now includes that batch.

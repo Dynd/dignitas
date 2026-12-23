@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.5.9"  # the interface checks it carries the same number
+VERSION = "2.6.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -96,6 +96,7 @@ DEFAULTS = {
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
     "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": False, "anatomy": True,
+    "skip_holidays": True, "age_counts": {}, "files_per_day": 0.0,
     "train_dir": str(Path.home() / "Documents" / "Crown Matcher training"),
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
@@ -137,7 +138,24 @@ def load_settings():
             saved.pop(k, None)
     out = dict(DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS})
     out["stl_dirs"] = [str(d).replace("\\\\", "\\") for d in (out.get("stl_dirs") or []) if str(d).strip()]
+    cm.SKIP_HOLIDAYS = bool(out.get("skip_holidays", True))
+    cm.SMART_AGES = learned_ages(out.get("age_counts") or {})
     return out
+
+
+SERVER_KEYS = {"age_counts", "files_per_day", "live_c0"}  # kept by the program itself, never overwritten by the screen
+_SETTINGS_LOCK = threading.Lock()
+
+
+def save_settings(updates, from_screen=False):
+    """Merge changes into the settings file (the screen can't overwrite what the program learned)."""
+    with _SETTINGS_LOCK:
+        cur = load_json(SETTINGS_FILE, {})
+        for k, v in updates.items():
+            if k in DEFAULTS and not (from_screen and k in SERVER_KEYS):
+                cur[k] = v
+        cur["v"] = SETTINGS_VERSION
+        save_json(SETTINGS_FILE, cur)
 
 
 def date_range(cfg_or_body):
@@ -468,6 +486,8 @@ class Prep:
         self.state, self.text, self.files, self.lib, self.error = "idle", "", [], None, None
         self.frac, self.warning = 0.0, ""
         self.listings = {}  # folder -> (folder date, listing) so an unchanged folder isn't read again
+        self.mtimes = {}    # file name -> saved date (for learning how old the crowns' files usually are)
+        self.extra = False  # True for the second-look days (EXTRA)
 
     def status(self):
         with self.lock:
@@ -511,13 +531,26 @@ class Prep:
                     key, text=f"Looking for STL files: {seen:,} names checked, {len(files) + n} in these dates"))
                 files += found
             files = sorted(set(files))
-            if len(files) > 450:
+            mt = {}
+            for f in files:
+                with contextlib.suppress(OSError):
+                    mt[Path(f).name] = datetime.fromtimestamp(Path(f).stat().st_mtime).date()
+            self.mtimes.update(mt)
+            if not self.extra and workdays_between(d, d_to) and files:
+                cfg = load_settings()  # files per workday, for the instant estimate when dates are chosen
+                fpd = len(files) / workdays_between(d, d_to)
+                old = float(cfg.get("files_per_day") or 0)
+                save_settings({"files_per_day": round(fpd if not old else 0.7 * old + 0.3 * fpd, 1)})
+            if len(files) > 450 and not self.extra:
                 self._say(key, warning=f"{len(files)} STL files fall in these dates - more than usual (up to ~200 a day), "
                                        "so getting them ready will take a while. Narrow the dates if you can.")
             self._say(key, files=files, text=f"Preparing {len(files)} STL files", frac=0.0)
             lib = cm.build_library(stl_dirs[0], cache_dir=CACHE_DIR, files=files, cancelled=gone, progress=lambda k, n: self._say(
                 key, text=f"Preparing STL files {k} of {n}", frac=k / max(n, 1)))
             self._say(key, lib=lib, state="ready", text=f"{len(files)} STL files ready", frac=1.0)
+            if not self.extra:  # then quietly get the few workdays before ready for the second look
+                e0, e1 = cm.extra_range(d)
+                EXTRA.start(stl_dirs, range_key(e0, e1))
         except cm.Cancelled:
             return  # replaced by newer dates or folders
         except Exception as e:
@@ -539,6 +572,89 @@ class Prep:
 
 
 PREP = Prep()
+EXTRA = Prep()  # the few workdays before the chosen dates (second look), prepared after PREP
+EXTRA.extra = True
+
+
+def dates_estimate(d_from, d_to):
+    """For dates chosen by hand: how many STL files that probably means and how that affects
+    the chance of the right case coming first - from what the program already knows (files per
+    workday, the training data); no files are read."""
+    try:
+        a, b = sorted((date.fromisoformat(d_from), date.fromisoformat(d_to)))
+    except ValueError:
+        return {}
+    s0, s1 = cm.default_range()
+    fpd = float(load_settings().get("files_per_day") or 55.0)
+    n, n_smart = workdays_between(a, b) * fpd, max(1.0, workdays_between(s0, s1) * fpd)
+    wider = (a, b) != (s0, s1) and workdays_between(a, b) > workdays_between(s0, s1)
+    rate = USUAL_RATE * min(1.0, (n_smart / max(n, 1.0)) ** WIDE_EXP)
+    return {"wider": wider, "workdays": workdays_between(a, b), "files": round(n), "files_smart": round(n_smart),
+            "pct": round(100 * rate), "pct_smart": round(100 * USUAL_RATE)}
+
+
+def stl_folders_list(cfg):
+    return [str(d).strip().strip('"') for d in (cfg.get("stl_dirs") or []) if str(d).strip()]
+
+
+stl_dirs_of = stl_folders_list
+
+
+def extra_lib(dirs, d_from):
+    """The second-look files (the workdays before the dates) if they're ready - never waited for."""
+    e0, e1 = cm.extra_range(d_from)
+    if EXTRA.key == (tuple(str(x) for x in dirs), range_key(e0, e1)) and EXTRA.state == "ready" and EXTRA.lib:
+        return [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks), list(c.heights)) for c in EXTRA.lib]
+    return None
+
+
+def workdays_between(a, b):
+    """Workdays from a to b, both included (weekends and, if on, lab holidays left out)."""
+    n, d = 0, a
+    while d <= b:
+        n += cm.is_workday(d)
+        d += timedelta(days=1)
+    return n
+
+
+def file_age(name):
+    """How many workdays before today a file was saved (1 = yesterday's workday), or None."""
+    d = PREP.mtimes.get(name) or EXTRA.mtimes.get(name)
+    if d is None:
+        return None
+    age, day = 0, date.today()
+    while day > d and age < 15:
+        day = cm.previous_workday(day)
+        age += 1
+    return age
+
+
+def learn_age(name):
+    """A crown was surely matched: remember how old its file was. Over time Smart picks the
+    workdays most crowns' files come from. Only counting - nothing is searched or read."""
+    age = file_age(name)
+    if age is None or age < 1:
+        return
+    cfg = load_settings()
+    counts = {k: v * 0.995 for k, v in (cfg.get("age_counts") or {}).items()}  # older crowns count a little less
+    counts[str(age)] = counts.get(str(age), 0.0) + 1.0
+    save_settings({"age_counts": {k: round(v, 3) for k, v in counts.items()}})
+
+
+def learned_ages(counts, need=25, share=0.92):
+    """The workdays back (from-to) that hold ~92 % of the surely matched crowns' files; the
+    default (1, 2) until 25 crowns have been seen. Never fewer than 2 or more than 6 workdays."""
+    total = sum(counts.values()) if counts else 0
+    if total < need:
+        return (1, 2)
+    ages = sorted((int(k), v) for k, v in counts.items() if 1 <= int(k) <= 8)
+    best = None
+    for lo in range(1, 8):
+        for hi in range(lo + 1, min(lo + 5, 8) + 1):
+            got = sum(v for a, v in ages if lo <= a <= hi)
+            if got >= share * total and (best is None or hi - lo < best[1] - best[0]):
+                best = (lo, hi)
+    return best or (1, 2)
 
 
 class Reports:
@@ -667,6 +783,19 @@ class LiveControl:
                     sess.puck_of = report_pucks(cfg, files, d0, d1, say=lambda t: setattr(sess, "hint", t),
                                                 log=lambda m: JOB.say(line=m))
                 sess.set_pool(lib)
+                sess.on_sure = learn_age  # surely matched crowns teach Smart how old files usually are
+                d0, _ = (date.fromisoformat(x) for x in day.split(".."))
+                e0, e1 = cm.extra_range(d0)
+                want = (tuple(str(x) for x in dirs), range_key(e0, e1))
+                for _ in range(1200):  # wait (in this background thread) for the second-look days
+                    if EXTRA.key == want and EXTRA.state == "ready" and EXTRA.lib is not None:
+                        sess.extra_pool = [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks), list(c.heights))
+                                           for c in EXTRA.lib]
+                        JOB.say(line=f"Second look ready: {len(sess.extra_pool)} files from the {cm.EXTRA_WORKDAYS} workdays before the dates")
+                        break
+                    if self.sess is not sess or EXTRA.key != want or EXTRA.state == "error":
+                        break
+                    time.sleep(0.5)
                 sess.hint = f"{len(lib)} STL files ready. Place a crown under the camera."
             except Exception as e:
                 sess.status, sess.hint = "STL files not ready", str(e)
@@ -676,10 +805,7 @@ class LiveControl:
         with self.lock:
             if self.sess is not None:
                 self.sess.stop()
-                st = load_settings()  # keep the size correction this station has learned
-                st["live_c0"] = round(self.sess.scale_corr, 4)
-                st["v"] = SETTINGS_VERSION
-                save_json(SETTINGS_FILE, {k: st[k] for k in list(DEFAULTS) + ["v"] if k in st})
+                save_settings({"live_c0": round(self.sess.scale_corr, 4)})  # the size correction this station learned
 
 
 LIVE = LiveControl()
@@ -688,12 +814,71 @@ LIVE = LiveControl()
 # How sure the program is per kind of crown: its success rate on the training pictures seen so
 # far (second training set, one picture per crown). Updated with each version; during a training
 # session today's answers are blended in.
+POSITION_FOCUS = [  # success per position on the 142 known crowns of the training batches so far
+    ("right side up", "Right side up (biting surface up)", 0.85),
+    ("upside down", "Upside down (cavity up)", 0.85),
+    ("on its side", "Lying on its side", 0.75),  # very few examples yet
+]
+USUAL_RATE, WIDE_EXP = 0.84, 0.19  # right first with the usual dates; how fast that drops with more files (fitted on the 23 Dec batch)
+_POS_CACHE = {}
+
+
+def crown_position(e, files):
+    """How the crown lay, judged from its right file's best-fitting resting position."""
+    d = e.get("_det")
+    if d is None or not files:
+        return ""
+    best = None
+    for f in files:
+        try:
+            if f.name not in _POS_CACHE:
+                tris = cm.load_stl(f)
+                lib = cm.build_library(f.parent, cache_dir=CACHE_DIR, files=[f])
+                _POS_CACHE[f.name] = (cm.pose_positions(tris), lib[0] if lib else None)
+            labels, cand = _POS_CACHE[f.name]
+            if cand is None:
+                continue
+            for k, (_, sh) in enumerate(cand.poses):
+                v = float(cm.sig_rms(d.shape.sig, np.array([sh.sig]))[0].min())
+                if best is None or v < best[0]:
+                    best = (v, labels[k] if k < len(labels) else "")
+        except Exception:
+            continue
+    return best[1] if best else ""
+
+
+def date_kind():
+    """The chosen dates compared with the usual ones: "usual", "wider" or "other"."""
+    key = PREP.key
+    if not key:
+        return "usual"
+    d0, d1 = (date.fromisoformat(x) for x in key[1].split(".."))
+    u0, u1 = cm.default_range()
+    if (d0, d1) == (u0, u1):
+        return "usual"
+    return "wider" if d0 <= u0 and d1 >= u1 else "other"
+
+
+def usual_file_count():
+    """How many of the current files fall in the usual dates (for the wide-dates estimate)."""
+    u0, u1 = cm.default_range()
+    start, end = cm.day_window(u0, u1)
+    n = 0
+    for f in PREP.files:
+        try:
+            m = datetime.fromtimestamp(Path(f).stat().st_mtime)
+        except OSError:
+            continue
+        n += start <= m < end
+    return n
+
+
 TRAIN_FOCUS = [  # second training set + the training-mode batches of 21 and 23 Dec (incl. the large no-file batch)
-    ("nofile", "Crowns without an STL file", 0.20),
+    ("nofile", "Crowns without an STL file", 0.19),
     ("lookalike", "Look-alike crowns", 0.35),
     ("small", "Front teeth and small crowns", 0.75),
     ("multi", "Cases with several crowns", 0.69),
-    ("other", "Everyday crowns", 0.88),
+    ("other", "Everyday crowns", 0.89),
     ("bridge", "Bridges", 0.95),
 ]
 PRIOR_WEIGHT = 10  # the built-in rate counts like ten answers
@@ -771,6 +956,27 @@ def train_focus():
         n, right = stats[k]
         rate = (base * PRIOR_WEIGHT + right) / (PRIOR_WEIGHT + n)
         items.append({"key": k, "name": name, "pct": round(100 * rate)})
+    # how sure, by how the crown lay (from today's answers' "position", blended with the built-in rate)
+    pos = {k: [0, 0] for k, *_ in POSITION_FOCUS}
+    wide = [0, 0]
+    for f in train_root().glob(f"Crown Matcher training {date.today()}*/samples*.csv"):
+        with contextlib.suppress(OSError), open(f, newline="", encoding="utf-8") as fh:
+            for row in csv.DictReader(fh):
+                if row.get("position") in pos:
+                    pos[row["position"]][0] += 1
+                    pos[row["position"]][1] += row.get("program right") == "yes"
+                if row.get("dates") == "wider" and row.get("right case") != "nofile":
+                    wide[0] += 1
+                    wide[1] += row.get("program right") == "yes"
+    for k, name, base in POSITION_FOCUS:
+        n, right = pos[k]
+        items.append({"key": k, "name": name, "pct": round(100 * (base * PRIOR_WEIGHT + right) / (PRIOR_WEIGHT + n))})
+    # only with wider than usual dates: more files means more look-alikes
+    if date_kind() == "wider" and LIVE.sess is not None and LIVE.sess.pool_all:
+        n_now, n_usual = len(LIVE.sess.pool_all), max(1, usual_file_count())
+        base = USUAL_RATE * min(1.0, (n_usual / max(n_now, 1)) ** WIDE_EXP)
+        rate = (base * PRIOR_WEIGHT + wide[1]) / (PRIOR_WEIGHT + wide[0])
+        items.append({"key": "wide", "name": f"Wider date range ({n_now} files instead of about {n_usual})", "pct": round(100 * rate), "wide": True})
     items.sort(key=lambda x: x["pct"])
     return dict({"items": items}, **train_size())
 
@@ -879,14 +1085,18 @@ def train_answer(body):
         if new:
             w.writerow(["time", "picture", "program said", "right case", "program right", "program's file",
                         "outline difference", "lead", "crown length mm", "pixels per mm", "size base", "kind",
-                        "right case in the dates", "rank of right case", "closest 5", "files in the dates"])
+                        "right case in the dates", "rank of right case", "closest 5", "files in the dates", "position", "dates"])
         per_case = {}
         for c in sess.pool_all:
             per_case.setdefault(c.case, []).append(c.file)
         w.writerow([datetime.now().strftime("%H:%M:%S"), name, said or "no file", truth, "yes" if correct else "no", said_file,
                     e.get("diff", ""), e.get("margin", ""), e.get("length", ""), round(sess.px_per_mm, 2), round(sess.scale_corr, 3),
                     crown_category(e, truth if in_dates else "nofile", per_case), "yes" if in_dates else ("no - found outside the dates" if outside else "no - no STL file found"),
-                    rank, top, len(sess.pool_all)])
+                    rank, top, len(sess.pool_all),
+                    crown_position(e, [paths[c.file] for c in sess.pool_all if c.case == truth and c.file in paths]) if truth != "nofile" else "",
+                    date_kind()])
+    if correct and said_file:
+        learn_age(said_file)
     try:
         if correct and said_file:
             sess.confirm(e["id"], file=said_file)
@@ -1099,7 +1309,7 @@ def _run(job, cfg):
                          px_per_mm=float(cfg["px_per_mm"]) if cfg["scale_mode"] == "fixed" else None,
                          background="auto", use_color=use_shade, refs=refs or None,  # the background is recognised by itself
                          ok_diff=ok_diff, ok_margin=ok_margin, log=lambda m: job.say(line=m),
-                         progress=stage_say, puck_of=puck_of)
+                         progress=stage_say, puck_of=puck_of, extra=extra_lib(stl_dirs_of(cfg), d_from))
     except RuntimeError as e:
         raise RuntimeError(f"{e}. Make sure all four corner markers are in the photo.") from None
     rect, dets, rows, info = res["rect"], res["dets"], res["rows"], res["info"]
@@ -1145,6 +1355,11 @@ def _run(job, cfg):
                           display_ppm=round(cm.PPM * scale, 3))
         job.version += 1
     SESSION_CONFIRMED.update(r["file"] for r in rows if r["status"] == "OK" and r.get("file"))
+    for r in rows:
+        if r["status"] == "OK" and r.get("file"):
+            learn_age(r["file"])
+        if r.get("earlier"):
+            job.say(line=f"  crown #{r['det']}: {r['case']} ({r['file']}) found in a file from before the chosen dates")
     tally = {k: sum(1 for r in rows if r["status"] == k) for k in ("OK", "REVIEW", "UNMATCHED")}
     job.say(line=f"Photo mode: {len(dets)} crowns - {tally['OK']} matched, {tally['REVIEW']} to review, "
                  f"{tally['UNMATCHED']} without a matching file")
@@ -1174,6 +1389,7 @@ def apply_decision(det, cand):
         JOB.say(line=f"Photo mode: crown #{det} " + ("marked as no match" if cand is None else f"confirmed as {upd['case']} ({upd['file']})"))
         if cand is not None and upd.get("file"):
             SESSION_CONFIRMED.add(upd["file"])
+            learn_age(upd["file"])
         return crown
     raise RuntimeError(f"Crown {det} is not in the results.")
 
@@ -1264,8 +1480,10 @@ class Handler(BaseHTTPRequestHandler):
                 # and milled the workday before (and the one before that)
                 d0, d1 = cm.default_range()
                 saved = load_settings()
+                ages = cm.SMART_AGES
                 return self._send(200, dict(saved, mode="static", theme=saved.get("theme") if saved.get("theme") in ("dark", "light") else "dark",
-                                            day_from=str(d0), day_to=str(d1),
+                                            day_from=str(d0), day_to=str(d1), smart_ages=list(ages),
+                                            smart_learned=sum((saved.get("age_counts") or {}).values()) >= 25,
                                             today=str(date.today()), version=VERSION))
             if u.path == "/api/job":
                 since = int(q.get("since", 0))
@@ -1290,6 +1508,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, LIVE.sess.state())
             if u.path == "/api/camera/status":
                 return self._send(200, CAM.status())
+            if u.path == "/api/dates/estimate":
+                return self._send(200, dates_estimate(q.get("from", ""), q.get("to", "")))
             if u.path == "/api/pucks":
                 return self._send(200, REPORTS.status())
             if u.path == "/api/train/focus":
@@ -1363,9 +1583,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"path": str(dest)})
             body = json.loads(self._body() or b"{}")
             if u.path == "/api/settings":
-                keep = {k: body[k] for k in DEFAULTS if k in body}
-                keep["v"] = SETTINGS_VERSION
-                save_json(SETTINGS_FILE, keep)
+                save_settings(body, from_screen=True)
                 return self._send(200, {"saved": True})
             if u.path == "/api/browse":
                 init = str(body.get("initial", "") or "")

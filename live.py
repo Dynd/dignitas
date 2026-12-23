@@ -393,6 +393,8 @@ class LiveSession:
         self.focus_score = 0.0
         self.calibrated = False
         self.sid = f"{time.time():.3f}"  # this camera session (crown numbers start again with each one)
+        self.extra_pool = []   # second look: files from the workdays before the dates (set when ready)
+        self.on_sure = None    # called with a file name when a crown is surely matched
         self.error = None
         self.eliminate = False   # confirmed files stay in the list unless this is switched on
         self.identified = 0      # counts crowns given a case (the interface reacts to it)
@@ -407,6 +409,7 @@ class LiveSession:
         # covers how exactly the marker was printed and keeps learning from confirmed crowns.
         self.scale_corr = 1.0   # c0
         self._spool_cache = {}
+        self._xpool_cache = {}
         # The size is also fitted to the crowns themselves, so the program copes with set-ups that
         # change (mat raised or lowered, camera moved, marker not quite on the mat's level): after
         # a few crowns, the base size that makes the session's crowns fit their files best is used.
@@ -503,6 +506,7 @@ class LiveSession:
             pad = (x1 - x0) * 0.35
             boxes.append((int(x0 - pad), int(y0 - pad), int(x1 + pad), int(y1 + pad)))
         self.marker_boxes = boxes
+        self.marker_centres = {k: c.mean(axis=0) for k, c in obs.items()}  # where the marker was (for "Camera moved")
         self.relearn = True
         return self.px_per_mm
 
@@ -561,6 +565,7 @@ class LiveSession:
                 if self.src is not None and f is not None:
                     self.health = ("No picture", "alert", "The camera stopped sending pictures.",
                                    "Check the USB cable, close other programs that use the camera, then stop and start the camera.")
+                    self.health_all = [self.health]
                 continue
             if not self.px_per_mm or (not self.marker_boxes and now_tick(self)):
                 try:
@@ -626,7 +631,16 @@ class LiveSession:
         if vals.size < 200:
             return None
         hp = np.abs(g.astype(np.float32) - cv2.GaussianBlur(g.astype(np.float32), (0, 0), 3))[m > 0]
-        return float(np.median(vals)), float(np.percentile(hp, 75) * 2), float(np.mean(vals >= 250))
+        # shadow: how much darker the mat is right next to the crowns than further away
+        k1 = int(max(3, 1.5 * self.px_per_mm * sc)) | 1
+        k2 = int(max(5, 6 * self.px_per_mm * sc)) | 1
+        near = (cv2.dilate(m, np.ones((k1, k1), np.uint8)) > 0) & ~(m > 0)
+        far = (cv2.dilate(m, np.ones((k2, k2), np.uint8)) > 0) & ~(cv2.dilate(m, np.ones((k1 * 2 + 1,) * 2, np.uint8)) > 0)
+        shadow = 0.0
+        if near.sum() > 50 and far.sum() > 50:
+            ln, lf = float(np.percentile(g[near], 20)), float(np.median(g[far]))
+            shadow = max(0.0, (lf - ln) / max(lf, 1.0))
+        return float(np.median(vals)), float(np.percentile(hp, 75) * 2), float(np.mean(vals >= 250)), shadow
 
     def _sheet_not_cut(self, f):
         """Markers left on the print sheet: more than one marker in view (the sheet holds four), or
@@ -653,11 +667,16 @@ class LiveSession:
 
     def _check_health(self, f, moving):
         try:
-            self.health = self._health(f, moving)
+            self.health_all = self._health(f, moving)
         except Exception:
-            self.health = ("Good", "ok", "", "")
+            self.health_all = [("Good", "ok", "", "")]
+        self.health = self.health_all[0]
 
     def _health(self, f, moving):
+        """Everything that gets in the way of matching right now (several can apply at once),
+        most serious first; [("Good", ...)] when nothing does. Lenient: only real problems."""
+        issues = []
+        add = lambda *x: issues.append(x)
         g = cv2.cvtColor(cv2.resize(f, (640, int(640 * f.shape[0] / f.shape[1])), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         surf = None
         if self.surface is not None:
@@ -666,20 +685,20 @@ class LiveSession:
         area = g[surf] if surf is not None and surf.mean() > 0.05 else g
         med = float(np.median(area))
         if not self.px_per_mm:
-            return ("No marker", "alert", "The scale can't be read: no printed marker is visible.",
-                    "Put one printed marker flat in a corner of the view, then press Calibrate.")
+            return [("No marker", "alert", "The scale can't be read: no printed marker is visible.",
+                     "Put one printed marker (cut out along its dashed line) flat in a corner of the view, then press Calibrate.")]
         if med < 18:
-            return ("Too dark", "alert", "The surface is almost black in the picture, so crown edges are hard to see.",
+            add("Too dark", "alert", "The surface is almost black in the picture, so crown edges are hard to see.",
                     "Add light or raise the exposure in Camera settings.")
         if med > 225 or float(np.mean(area > 250)) > 0.25:
-            return ("Too bright", "alert", "Much of the surface is washed out to white, so crowns blend into it.",
+            add("Too bright", "alert", "Much of the surface is washed out to white, so crowns blend into it.",
                     "Lower the exposure in Camera settings, turn the light down, or use a darker matte surface.")
         if self.px_per_mm < 4.5:
-            return ("Too far", "alert", f"The camera sees {self.px_per_mm:.1f} pixels per mm; a crown is only about "
+            add("Too far", "alert", f"The camera sees {self.px_per_mm:.1f} pixels per mm; a crown is only about "
                     f"{self.px_per_mm * 10:.0f} pixels across, too little to tell crowns apart.",
                     "Lower the camera or zoom in so the work area is smaller (about 15 x 10 cm is ideal at 4K).")
         if self.focus_score and self.focus_score < 8:
-            return ("Blurry", "alert", "The picture is out of focus, which blurs the crown outlines.",
+            add("Blurry", "alert", "The picture is out of focus, which blurs the crown outlines.",
                     "Use the Focus slider or Auto-focus, then lock.")
         # the marker: still there, and still the size it was at calibration?
         now = time.time()
@@ -690,57 +709,122 @@ class LiveSession:
             if obs:
                 sides = [np.mean([np.linalg.norm(c[k] - c[(k + 1) % 4]) for k in range(4)]) * 2 for c in obs.values()]
                 self._marker_seen, self._marker_ppm = now, float(np.mean(sides) / self.marker_mm)
+                cal = getattr(self, "marker_centres", {})
+                shifts = [np.linalg.norm(c.mean(axis=0) * 2 - cal[k]) / self.px_per_mm for k, c in obs.items() if k in cal]
+                self._marker_shift = float(min(shifts)) if shifts else 0.0
         if getattr(self, "_marker_check_sheet", 0.0) < now - 3.0:
             self._marker_check_sheet = now
             self._uncut = self._sheet_not_cut(f)
         if getattr(self, "_uncut", False):
-            return ("Cut markers", "alert", "The marker looks like it's still on the printed sheet: there is a large white area around it, "
+            add("Cut markers", "alert", "The marker looks like it's still on the printed sheet: there is a large white area around it, "
                     "or several markers are in view together. The white paper confuses the picture and the scale.",
                     "Cut the marker out along its dashed line, keeping only its small white border, and stick it in a corner of the mat. Then press Calibrate.")
         seen = getattr(self, "_marker_seen", 0.0)
         if seen and now - seen < 8 and getattr(self, "_marker_ppm", 0.0):
             off = self._marker_ppm / self.px_per_mm - 1
             if abs(off) > 0.04:
-                return ("Recalibrate", "alert", f"The marker looks {abs(off) * 100:.0f} % {'bigger' if off > 0 else 'smaller'} than when the "
+                add("Recalibrate", "alert", f"The marker looks {abs(off) * 100:.0f} % {'bigger' if off > 0 else 'smaller'} than when the "
                         "program was calibrated: the camera has moved or zoomed, so crown sizes are off.",
                         "Clear the surface and press Calibrate.")
         elif now - getattr(self, "_started_t", now) > 8:
-            return ("Marker", "warn", "The printed marker isn't visible (moved, covered or out of view). Matching uses the scale from "
+            add("Marker", "warn", "The printed marker isn't visible (moved, covered or out of view). Matching uses the scale from "
                     "the last calibration, which is only right if the camera hasn't moved since.",
                     "Put the marker back flat in a corner of the view, fully visible. If the camera was moved, press Calibrate.")
         if self.moving_since and time.time() - self.moving_since > 12:
-            return ("Moving", "warn", "The picture has kept changing for a while (a hand in view, a flickering light or a camera that moves).",
+            add("Moving", "warn", "The picture has kept changing for a while (a hand in view, a flickering light or a camera that moves).",
                     "Keep hands out of view between crowns and make sure the camera is fixed and the lights don't flicker.")
         if surf is not None and surf.mean() < 0.3:
-            return ("Surface", "warn", "Only a small part of the picture looks like a plain work surface.",
+            add("Surface", "warn", "Only a small part of the picture looks like a plain work surface.",
                     "Use a plain matte surface that fills most of the view, without patterns or seams.")
         detail = self._crown_detail(f)
         if detail is not None:
-            med, contrast, clipped = detail
-            if med > 190 and (contrast < 3.0 or clipped > 0.4):
-                return ("Crown detail", "warn", "The crowns look flat white: the camera shows no surface detail (cusps, fissures, the cavity). "
+            cmed, contrast, clipped, shadow = detail
+            if cmed > 190 and (contrast < 3.0 or clipped > 0.4):
+                add("Crown detail", "warn", "The crowns look flat white: the camera shows no surface detail (cusps, fissures, the cavity). "
                         "Outlines still work, but crown anatomy can't be compared.",
                         "Lower the exposure in Camera settings until the crowns look off-white, or add soft light from one side, then press Calibrate.")
-            if med < 80:
-                return ("Crown detail", "warn", "The crowns look dark grey: too little light on them to show surface detail.",
+            elif cmed < 80:
+                add("Crown detail", "warn", "The crowns look dark grey: too little light on them to show surface detail.",
                         "Raise the exposure in Camera settings or add light, then press Calibrate.")
-            if contrast < 1.5:
-                return ("Crown detail", "warn", "The crowns look evenly flat: the light is so even that cusps and fissures cast no shading.",
+            elif contrast < 1.5:
+                add("Crown detail", "warn", "The crowns look evenly flat: the light is so even that cusps and fissures cast no shading.",
                         "Add soft light from one side (a lamp low at one side of the mat), then press Calibrate.")
         if getattr(self, "light_changed", False):
-            return ("Lighting", "warn", "Most of the surface looks different from when it was learned (the light or the camera's "
+            add("Lighting", "warn", "Most of the surface looks different from when it was learned (the light or the camera's "
                     "brightness changed), so crowns can't be told apart from the surface.",
                     "Clear the surface and press Calibrate.")
-        if self.bg_lab is not None and not moving and not self.tracks:
+        elif self.bg_lab is not None and not moving and not self.tracks:
             lo = 2.5 / self.px_per_mm
             lab_s = cv2.cvtColor(cv2.resize(f, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB)
             if lab_s.shape == self.bg_small.shape:
                 ch = self._change(lab_s, self.bg_small)
                 sm, _ = self.surface
                 if sm.shape == ch.shape and float(np.mean(ch[sm] > 35)) > 0.08:
-                    return ("Lighting", "warn", "The empty surface looks different from when it was learned (light or camera changed).",
+                    add("Lighting", "warn", "The empty surface looks different from when it was learned (light or camera changed).",
                             "Clear the surface and press Calibrate.")
-        return ("Good", "ok", "The picture looks fine for matching.", "")
+        # camera moved: the marker sits clearly elsewhere than at Calibrate (not too sensitive: 6 mm)
+        if getattr(self, "_marker_shift", 0.0) > 6.0 and seen and now - seen < 8:
+            add("Camera moved", "warn", f"The marker is {self._marker_shift:.0f} mm away from where it was at Calibrate: the camera (or the mat) has moved, "
+                "so the learned empty surface no longer fits.", "Clear the surface and press Calibrate.")
+        # crowns touching: one outline that fits no file and has two deep dents, like two crowns side by side
+        with self.lock:
+            looks = [(e.get("contour"), e.get("diff"), e.get("status")) for e in self.tracks]
+        for cnt, diff, st in looks:
+            if cnt is None or (st != "none" and (diff or 0) < 0.25):
+                continue
+            hull = cv2.convexHull(cnt, returnPoints=False)
+            try:
+                dfx = cv2.convexityDefects(cnt, hull)
+            except cv2.error:
+                dfx = None
+            deep = [] if dfx is None else [d for d in dfx.reshape(-1, 4) if d[3] / 256.0 / self.px_per_mm > 1.0]
+            if len(deep) >= 2 and cv2.contourArea(cnt) / self.px_per_mm ** 2 > 60:
+                add("Crowns touching", "warn", "Two crowns seem to touch: their outlines run together, so neither can be matched.",
+                    "Move the crowns apart so there is a little space around each.")
+                break
+        # dirty mat: only when it's really dirty (lots of specks on the empty surface)
+        if not self.tracks and surf is not None and surf.mean() > 0.3:
+            gg = g.astype(np.float32)
+            spots = np.abs(gg - cv2.medianBlur(g, 9).astype(np.float32)) > 35
+            spots &= surf
+            n_sp, _, st_sp, _ = cv2.connectedComponentsWithStats(spots.astype(np.uint8))
+            small = int(np.sum((st_sp[1:, cv2.CC_STAT_AREA] >= 1) & (st_sp[1:, cv2.CC_STAT_AREA] <= 40))) if n_sp > 1 else 0
+            if small > 400 or float(spots.mean()) > 0.02:
+                add("Dirty mat", "warn", "The mat is covered in specks (dust, crumbs or zirconia powder) that can blur outlines or look like tiny crowns.",
+                    "Wipe the mat clean, then press Calibrate.")
+        # light from one side only, so one part of the mat is much brighter than another
+        if surf is not None and surf.mean() > 0.3:
+            even = surf.copy()
+            sc_ = g.shape[1] / f.shape[1]
+            for (x0, y0, x1, y1) in self.marker_boxes:  # the marker is white on purpose: leave it out
+                pad = (x1 - x0) * 0.4
+                even[int(max(0, (y0 - pad) * sc_)):int((y1 + pad) * sc_), int(max(0, (x0 - pad) * sc_)):int((x1 + pad) * sc_)] = False
+            v = g.astype(np.float32)
+            v[~even] = float(np.median(g[even])) if even.any() else 0.0
+            blur = cv2.GaussianBlur(v, (0, 0), 25)
+            lo_, hi_ = np.percentile(blur[even], [5, 95]) if even.any() else (0.0, 0.0)
+            # lenient: your mats measured up to 0.9x their own brightness from one part to another
+            # and matched fine; only clearly one-sided light counts
+            if hi_ - lo_ > max(55.0, 1.0 * med):
+                add("Uneven light", "warn", "One part of the mat is much brighter than another, so crowns look different depending on where they lie.",
+                    "Spread the light more evenly (a diffuser, or a second light on the other side).")
+        if detail is not None:
+            if clipped > 0.12 and cmed <= 190:
+                add("Harsh light", "warn", "Bright shiny spots on the crowns wash out part of their surface.",
+                    "Soften the light (a diffuser, or light reflected off a white card) or lower the exposure.")
+            elif shadow > 0.45:
+                add("Harsh light", "warn", "The crowns cast dark, hard shadows that can blur their outline.",
+                    "Use softer, more diffuse light, or light from above as well as from the side.")
+        # crowns at the very edge of the view are seen at an angle (and may be cut off)
+        with self.lock:
+            boxes = [cv2.boundingRect(e["contour"]) for e in self.tracks if e.get("contour") is not None]
+        H, W = f.shape[:2]
+        if any(x < 0.04 * W or y < 0.04 * H or x + w > 0.96 * W or y + h > 0.96 * H for x, y, w, h in boxes):
+            add("Crown at edge", "warn", "A crown lies at the very edge of the view: it's seen at an angle and may be cut off.",
+                "Place crowns nearer the middle of the view.")
+        order = {"alert": 0, "warn": 1}
+        issues.sort(key=lambda x: order.get(x[1], 2))
+        return issues[:3] or [("Good", "ok", "The picture looks fine for matching.", "")]
 
     # ---- empty-surface model (the camera doesn't move, so "what changed" is the crowns)
     def learn_background(self, frames):
@@ -778,7 +862,10 @@ class LiveSession:
             pad = 12
             x0, y0 = max(0, x - pad), max(0, y - pad)
             x1, y1 = min(blobs.shape[1], x + w + pad), min(blobs.shape[0], y + h + pad)
-            X0, Y0, X1, Y1 = int(x0 / lo), int(y0 / lo), int(x1 / lo), int(y1 / lo)
+            X0, Y0 = int(x0 / lo), int(y0 / lo)
+            X1, Y1 = min(lab.shape[1], int(x1 / lo)), min(lab.shape[0], int(y1 / lo))  # never past the picture's edge
+            if X1 - X0 < 2 or Y1 - Y0 < 2:
+                continue
             m = cv2.resize((labels[y0:y1, x0:x1] == i).astype(np.uint8), (X1 - X0, Y1 - Y0), interpolation=cv2.INTER_NEAREST)
             lab[Y0:Y1, X0:X1] = cv2.inpaint(np.ascontiguousarray(lab[Y0:Y1, X0:X1]), m, 5, cv2.INPAINT_TELEA)
         return lab
@@ -1163,6 +1250,27 @@ class LiveSession:
             ranked = [(c, v) for c, v in e["_ranked"] if c.file not in taken]
             best = spool[j["cand"]] if j["cand"] is not None else None
             best = self._other_unit(e, best, ranked)
+            if j["status"] != "ok" and self.extra_pool:
+                # second look: a few workdays before the dates (prepared in the background, so no waiting)
+                if e.get("_extra_for") is not e.get("_det"):
+                    xpool = cm.scaled_pool(self.extra_pool, self._size(), cache=self._xpool_cache)
+                    X, _ = cm.score_crowns([e["_det"]], xpool)
+                    e["_extra_ranked"] = [(xpool[k], float(X[0, k])) for k in np.argsort(X[0]) if np.isfinite(X[0, k])][:6]
+                    e["_extra_for"] = e["_det"]
+                xr = [(c, v) for c, v in e.get("_extra_ranked", []) if c.file not in taken]
+                got = cm.second_look(ranked, xr, e["_det"].shape, *self.limits, n_crowns=len(todo), nviews=len(e["views"]))
+                if got:
+                    c, val, lead, st = got
+                    taken.add(c.file)
+                    if not e.get("_earlier_logged"):
+                        e["_earlier_logged"] = True
+                        self.log(f"Live: crown {e['id']} - second look: {c.case} ({c.file}), from before the chosen dates")
+                    e.update(file=c.file, case=c.case, shade=c.shade, diff=round(val, 3), margin=round(lead, 3), status=st, earlier=True,
+                             alts=[dict(file=x.file, case=x.case, shade=x.shade, diff=round(v, 3)) for x, v in sorted(ranked[:4] + xr[:2], key=lambda t: t[1])[:5]])
+                    if st == "ok" and not e.get("_counted"):
+                        e["_counted"] = True
+                        self.identified += 1
+                    continue
             e.update(file=best.file if best else "", case=best.case if best else "", shade=best.shade if best else "",
                      diff=round(ranked[0][1], 3) if ranked else None, margin=round(j["margin"], 3), status=j["status"],
                      alts=[dict(file=c.file, case=c.case, shade=c.shade, diff=round(v, 3)) for c, v in ranked[:5]])
@@ -1215,6 +1323,11 @@ class LiveSession:
         if e["decision"] is None:
             e["decision"] = "auto" if e.get("status") == "ok" else ("nofile" if e.get("status") == "none" else "skipped")
             self._save()
+            if e["decision"] == "auto" and e.get("file") and self.on_sure:
+                try:
+                    self.on_sure(e["file"])
+                except Exception:
+                    pass
             self.log(f"Live: crown {e['id']} taken away - " + {"auto": f"{e.get('case')} ({e.get('file')}) matched",
                      "nofile": "no matching file", "skipped": f"left unconfirmed (closest: {e.get('case') or '-'})"}[e["decision"]])
         if self.current is e:
@@ -1266,6 +1379,11 @@ class LiveSession:
             if c is None:
                 raise RuntimeError(f"{file} isn't among the STL files.")
             e.update(decision="confirmed", file=c.file, case=c.case, shade=c.shade, status="ok")
+            if self.on_sure:
+                try:
+                    self.on_sure(c.file)
+                except Exception:
+                    pass
             self.log(f"Live: crown {e['id']} confirmed by hand as {c.case} ({c.file})")
             self._settle()
             self._set_status()
@@ -1325,7 +1443,9 @@ class LiveSession:
                         scale_corr=round(self.scale_corr, 3), size_crowns=len(self._size_rows), identified=self.identified, error=self.error, sid=self.sid,
                         calibrated=self.calibrated, missing_cases=self._missing_cases(per_case),
                         nofile_count=sum(1 for e in self.entries if e["decision"] == "nofile"),
-                        health=dict(zip(("word", "level", "detail", "advice"), self.health)), eliminate=self.eliminate)
+                        health=dict(zip(("word", "level", "detail", "advice"), self.health)),
+                        health_all=[dict(zip(("word", "level", "detail", "advice"), h)) for h in getattr(self, "health_all", [self.health])],
+                        eliminate=self.eliminate)
 
     def _missing_cases(self, per_case):
         """Cases with several crowns where some, but not all, have been seen this session."""
