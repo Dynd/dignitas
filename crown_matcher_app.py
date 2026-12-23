@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.5.6"  # the interface checks it carries the same number
+VERSION = "2.5.7"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -688,12 +688,12 @@ LIVE = LiveControl()
 # How sure the program is per kind of crown: its success rate on the training pictures seen so
 # far (second training set, one picture per crown). Updated with each version; during a training
 # session today's answers are blended in.
-TRAIN_FOCUS = [  # second training set + both training-mode batches of 21 Dec
+TRAIN_FOCUS = [  # second training set + the training-mode batches of 21 and 23 Dec
     ("nofile", "Crowns without an STL file", 0.11),
-    ("lookalike", "Look-alike crowns", 0.32),
-    ("small", "Front teeth and small crowns", 0.50),
-    ("multi", "Cases with several crowns", 0.70),
-    ("other", "Everyday crowns", 0.83),
+    ("lookalike", "Look-alike crowns", 0.35),
+    ("small", "Front teeth and small crowns", 0.75),
+    ("multi", "Cases with several crowns", 0.69),
+    ("other", "Everyday crowns", 0.88),
     ("bridge", "Bridges", 0.95),
 ]
 PRIOR_WEIGHT = 10  # the built-in rate counts like ten answers
@@ -718,6 +718,22 @@ def train_folder():
     return Path(str(cfg.get("train_dir") or DEFAULTS["train_dir"]).strip().strip('"')) / f"Crown Matcher training {date.today()}"
 
 
+UPLOAD_LIMIT_MB = 500  # what one upload of a training folder can be
+
+
+def train_size():
+    """Size of today's training folder (the folder that gets zipped and sent), in MB."""
+    root = train_folder()
+    total = 0
+    if root.exists():
+        for f in root.rglob("*"):
+            with contextlib.suppress(OSError):
+                if f.is_file():
+                    total += f.stat().st_size
+    mb = total / 1e6
+    return {"size_mb": round(mb, 1), "limit_mb": UPLOAD_LIMIT_MB, "near_limit": mb >= 0.9 * UPLOAD_LIMIT_MB}
+
+
 def train_focus():
     """How sure the program is per kind of crown (%), least sure first: the built-in rate from
     the training pictures, blended with today's training answers."""
@@ -736,7 +752,7 @@ def train_focus():
         rate = (base * PRIOR_WEIGHT + right) / (PRIOR_WEIGHT + n)
         items.append({"key": k, "name": name, "pct": round(100 * rate)})
     items.sort(key=lambda x: x["pct"])
-    return {"items": items}
+    return dict({"items": items}, **train_size())
 
 
 def find_case_files(folders, case, limit=12):
@@ -789,8 +805,10 @@ def train_answer(body):
         said, said_file = e.get("case") or "", e.get("file") or ""
     correct = bool(body.get("correct"))
     truth = said if correct else str(body.get("case") or "").strip()
+    if re.fullmatch(r"no\s*-?\s*files?", truth, re.I):  # typed "No file"
+        truth, body["nofile"] = "", True
     if not correct and not re.fullmatch(r"\d{7}", truth or "") and not body.get("nofile"):
-        raise RuntimeError("Type the 7-digit case number (or tick 'no STL file').")
+        raise RuntimeError('Type the 7-digit case number, or "No file" if this crown has no STL file.')
     if body.get("nofile"):
         truth = "nofile"
     root = train_folder()
@@ -798,7 +816,7 @@ def train_answer(body):
     (root / "stl").mkdir(parents=True, exist_ok=True)
     n = 1 + sum(1 for p in (root / "pictures").glob(f"{truth} (*).jpg"))
     name = f"{truth} ({n}).jpg"
-    cm.imwrite(root / "pictures" / name, frame, 92)
+    cm.imwrite(root / "pictures" / name, frame, 88)
     if sess.bg_lab is not None and not (root / "pictures" / "empty surface.jpg").exists():
         cm.imwrite(root / "pictures" / "empty surface.jpg", cv2.cvtColor(sess.bg_lab, cv2.COLOR_LAB2BGR), 92)
     copied, outside = [], []
@@ -827,8 +845,14 @@ def train_answer(body):
                 copied.append(c.file)
     top = "; ".join(f"{a['case']} {a['diff']}" for a in (e.get("alts") or [])[:5])
     rank = next((k + 1 for k, a in enumerate(e.get("alts") or []) if a["case"] == truth), "")
-    new = not (root / "samples.csv").exists()
-    with open(root / "samples.csv", "a", newline="", encoding="utf-8") as fh:
+    csv_path = root / "samples.csv"
+    if csv_path.exists():
+        try:
+            open(csv_path, "a").close()
+        except PermissionError:  # open in Excel: keep going in a second file
+            csv_path = root / "samples (while samples.csv was open).csv"
+    new = not csv_path.exists() or csv_path.stat().st_size == 0
+    with open(csv_path, "a", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         if new:
             w.writerow(["time", "picture", "program said", "right case", "program right", "program's file",
@@ -858,8 +882,8 @@ def train_answer(body):
                                 if outside else " No STL file for this case was found in the STL folders.")
     JOB.say(line=f"Training: {name} saved - program said {said or 'no file'}, " + ("right" if correct else f"right case {truth}")
                  + (f"; copied {', '.join(copied)}" if copied else "") + note)
-    total = sum(1 for _ in open(root / "samples.csv", encoding="utf-8")) - 1
-    return {"saved": name, "folder": str(root), "count": total, "copied": copied, "case": truth, "note": note.strip()}
+    total = sum(1 for _ in open(csv_path, encoding="utf-8")) - 1
+    return dict({"saved": name, "folder": str(root), "count": total, "copied": copied, "case": truth, "note": note.strip()}, **train_size())
 
 
 class CameraForPhoto:

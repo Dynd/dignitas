@@ -804,6 +804,63 @@ class Detection:
     contour: np.ndarray
     shape: Shape
     lab: np.ndarray | None
+    gray: np.ndarray | None = None      # the crown's picture (brightness) at PPM, same frame as mask_ppm
+    alt_shape: Shape | None = None      # the outline without a possible sprue leftover (see trim_sprue)
+    mask_ppm: np.ndarray | None = None  # the crown's outline mask at PPM (for crown anatomy)
+
+
+def trim_sprue(mask, ppm=PPM, stub_mm=3.0, min_area_mm2=1.2, min_thick_mm=0.45):
+    """A sprue leftover: after milling, the crown is cut free from the disc and a short stub of the
+    connector can stay on it. Seen from above it's a small knob on the outline that the STL file
+    doesn't have, joined to the crown by a narrow neck. Found as what a 3 mm wide rounding takes
+    off the outline that is a solid little piece (at least 1.2 mm2 and 0.45 mm thick) - the thin
+    slivers it also takes off ordinary corners are kept. At most one is removed. Used for every
+    crown outline from a picture, in every mode."""
+    if os.environ.get("CM_NO_SPRUE"):
+        return mask
+    m = (mask > 0).astype(np.uint8)
+    if m.sum() < 50:
+        return mask
+    r = max(1, int(round(stub_mm / 2 * ppm)))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    padded = cv2.copyMakeBorder(m, r + 2, r + 2, r + 2, r + 2, cv2.BORDER_CONSTANT)
+    opened = cv2.morphologyEx(padded, cv2.MORPH_OPEN, k)[r + 2:-r - 2, r + 2:-r - 2]
+    extra = (m & (1 - opened)).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(extra, connectivity=8)
+    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    cont = max(cnts, key=cv2.contourArea).reshape(-1, 2)
+    hull = cv2.convexHull(cont.reshape(-1, 1, 2), returnPoints=False)
+    try:
+        defects = cv2.convexityDefects(cont.reshape(-1, 1, 2), hull)
+        defects = [] if defects is None else defects.reshape(-1, 4)
+    except cv2.error:
+        defects = []
+    best = None
+    for c in range(1, n):
+        area = st[c, cv2.CC_STAT_AREA] / ppm ** 2
+        if area < min_area_mm2 or area > 6.0:
+            continue
+        comp = (lab == c).astype(np.uint8)
+        thick = float(cv2.distanceTransform(comp, cv2.DIST_L2, 3).max()) * 2 / ppm
+        if thick < min_thick_mm:
+            continue
+        # a stub joins the crown at a neck: the outline dents in right beside it
+        near = cv2.dilate(comp, np.ones((int(1.5 * ppm) | 1,) * 2, np.uint8)) > 0
+        dent = False
+        for dp in defects:
+            if dp[3] / 256.0 / ppm >= 0.15 and near[int(cont[dp[2]][1]), int(cont[dp[2]][0])]:
+                dent = True
+                break
+        if dent and (best is None or area > best[0]):
+            best = (area, c)
+    if best is None:
+        return mask
+    out = m.copy()
+    out[lab == best[1]] = 0
+    n2, lab2, st2, _ = cv2.connectedComponentsWithStats(out, connectivity=8)  # keep the crown itself
+    if n2 > 2:
+        out = (lab2 == 1 + int(np.argmax(st2[1:, cv2.CC_STAT_AREA]))).astype(np.uint8)
+    return (out * 255).astype(np.uint8) if mask.max() > 1 else out
 
 
 def detect(img, ppm=PPM, keepout=None, texture_mm=0.3, region=None):
@@ -816,7 +873,9 @@ def detect(img, ppm=PPM, keepout=None, texture_mm=0.3, region=None):
         x, y, w, h = cv2.boundingRect(c)
         local = np.zeros((h + 6, w + 6), np.uint8)
         cv2.drawContours(local, [c - [x - 3, y - 3]], -1, 255, -1)
-        dets.append(Detection(i + 1, c, make_shape(local, ppm), measure_color(lab_img, c, ppm)))
+        trimmed = trim_sprue(local, ppm)
+        alt = make_shape(trimmed, ppm) if np.count_nonzero(trimmed) != np.count_nonzero(local) else None
+        dets.append(Detection(i + 1, c, make_shape(local, ppm), measure_color(lab_img, c, ppm), alt_shape=alt))
     return dets
 
 
@@ -1171,6 +1230,20 @@ def puck_prior(pool, puck_of, sure_files, bonus=0.03, min_sure=2):
     return np.array([-bonus if puck_of.get(c.file.lower()) in active else 0.0 for c in pool])
 
 
+def score_crowns(dets, pool, progress=None):
+    """Outline difference of every crown with every file (shape_scores). A crown that may carry a
+    sprue leftover is also compared without it, and each file gets the better of the two: a real
+    stub no longer spoils the match, and a feature mistaken for a stub costs nothing."""
+    S, mm = shape_scores(dets, pool, progress=progress)
+    alt = [k for k, d in enumerate(dets) if getattr(d, "alt_shape", None) is not None]
+    if alt:
+        dd = [Detection(dets[k].idx, dets[k].contour, dets[k].alt_shape, dets[k].lab) for k in alt]
+        S2, _ = shape_scores(dd, pool)
+        for i, k in enumerate(alt):
+            S[k] = np.minimum(S[k], S2[i])
+    return S, mm
+
+
 def accept_limits(ok_diff, ok_margin, long_piece, small=False):
     """Bridges' outlines can't be traced as tightly, but they rarely look like each other: allow
     a larger difference, and ask for a clearer lead. Small and narrow crowns (front teeth) have
@@ -1203,7 +1276,7 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.0
             size.c0 = c0
     info = {"scale": round(size.c0, 3), "offset_mm": 0.0}
     pool = scaled_pool(lib, size)
-    S, _ = shape_scores(dets, pool, progress=lambda k, n: say(f"Comparing crown {k} of {n} with the files", 0.15 + 0.6 * k / max(n, 1)))
+    S, _ = score_crowns(dets, pool, progress=lambda k, n: say(f"Comparing crown {k} of {n} with the files", 0.15 + 0.6 * k / max(n, 1)))
     say("Working out the best match for every crown", 0.8)
     shapes = [d.shape for d in dets]
     as_dict = lambda res: {r: (j["cand"], j["diff"], j["margin"]) if j["cand"] is not None else None for r, j in enumerate(res)}

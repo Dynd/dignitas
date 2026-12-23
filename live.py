@@ -913,7 +913,10 @@ class LiveSession:
                 (_, _), (rw, rh), _ = cv2.minAreaRect(cnt)
                 if min(rw, rh) / cm.PPM < 3.5 or max(rw, rh) / cm.PPM > 65:
                     continue  # a sliver or something far longer than any bridge
-                d = cm.Detection(0, cnt, cm.make_shape(full, cm.PPM), None)
+                gray = cv2.resize(lab_c[..., 0], (full.shape[1], full.shape[0]), interpolation=cv2.INTER_AREA)
+                trimmed = cm.trim_sprue(full, cm.PPM)  # a possible sprue leftover: also compared without it
+                alt = cm.make_shape(trimmed, cm.PPM) if np.count_nonzero(trimmed) != np.count_nonzero(full) else None
+                d = cm.Detection(0, cnt, cm.make_shape(full, cm.PPM), None, gray=gray, mask_ppm=full, alt_shape=alt)
             else:
                 crop = cv2.resize(f[Y0:Y1, X0:X1], None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
                 dets = cm.detect(crop, cm.PPM, None, texture_mm=1.5 if self.textured else 0.3)
@@ -950,7 +953,7 @@ class LiveSession:
         if not pool:
             return []
         spool = self._scaled_pool(pool)
-        S, _ = cm.shape_scores([d], spool)
+        S, _ = cm.score_crowns([d], spool)
         pool = spool
         order = np.argsort(S[0])
         return [(pool[j], float(S[0, j])) for j in order if np.isfinite(S[0, j])]

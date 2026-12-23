@@ -2,6 +2,16 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.5.7
+- Fixed: live mode showed a second Camera and STL files section (a copy left behind by an edit in 2.5.6).
+- Training mode: a Recent crowns list like in live mode, showing which crowns were saved.
+- Training mode: for a crown without an STL file, type "No file" (any capitals) where you'd type the right case number; a small note under the box says so.
+- Training mode: fixed the CORRECT / INCORRECT buttons being replaced by SAVE / CANCEL without explanation. The correction box now says which crown it is for, closes by itself if that crown is taken away, and shows any problem in place. If samples.csv is open in Excel, saving carries on in a second file instead of failing.
+- Training mode: shows the size of today's training folder and warns when it gets close to the 500 MB upload limit; pictures are saved a little smaller.
+- All modes: a possible sprue leftover (a small knob on a neck at the edge of the outline) is recognised, and the crown is then compared both with and without it, using whichever fits each file better - so a real stub doesn't spoil the match and a feature mistaken for one costs nothing. On all training data so far the results are unchanged.
+- Crown anatomy: a first comparison of each candidate's surface with the crown's shading was built and tested on the new, better-lit batch. It isn't yet reliable enough (in close calls it picked the right case 7 times out of 26, against 19 for the outline), so it isn't used yet.
+- Training mode: 'How sure the program is' includes the 23 December batch (57 answers, 48 right first; everyday crowns 24 of 24).
+
 ## 2.5.6
 - Nesting reports (experimental) no longer ask anything and leave nothing out: once a couple of crowns are surely matched, the files milled together with them get a small advantage over look-alikes from elsewhere. Files missing from the reports are never put at a disadvantage, so a report that failed to export does no harm. On the training pictures of crowns in the sample reports, one more crown was confirmed automatically (9 instead of 8, none wrongly); the board photo is unchanged.
 - The choice that limited the candidates has been removed, and the settings file's location is no longer shown.
