@@ -2,6 +2,13 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.5.0
+- Nesting reports (still experimental): read for photo, live and training mode alike; only PDFs are read, in every subfolder (.nc files are ignored); reports from any nesting software that list the STL file names work, and for Oqcam reports the puck number, shade and part numbers are read too. A new Puck choice under the dates limits the candidates to one puck. On the training pictures of crowns in your eight sample pucks: with all 242 STL files of those dates 14 of 17 were right first (9 confirmed automatically); with only the crown's own puck, 17 of 17 (14 automatically).
+- 'Remove confirmed files from the list' is back under Advanced for every mode, off by default: a confirmed file isn't offered again this session (live mode: when the crown is taken away; photo mode: for the next photos).
+- Your choices are remembered in a settings file, now including the look (dark or light); Advanced shows where the file is.
+- Live mode: new picture warning 'Crown detail' when the crowns show no surface detail: washed out, too dark, or lit so evenly that cusps and fissures cast no shading.
+- 'Include crown anatomy' under Advanced (on by default): the groundwork for comparing cusps, fissures and the cavity with the STL file. It has no effect yet: the pictures so far show no surface detail to compare.
+
 ## 2.4.0
 - One matching logic for every mode: photo mode, live mode and training mode now share the same size model, size fit, scoring and decision rules (one set of functions), so any improvement reaches all three. Live and training mode already ran the same code; photo mode had its own older version of the size and decision steps.
 - Photo mode gains from that: the size now allows for how high each crown stands above the markers, and is fitted to the crowns on the board. On the board photo: 57 crowns matched automatically instead of 40, the known crowns still right and none confirmed wrongly.

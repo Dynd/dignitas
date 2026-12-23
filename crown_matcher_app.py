@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.4.0"  # the interface checks it carries the same number
+VERSION = "2.5.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -95,7 +95,7 @@ DEFAULTS = {
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
-    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": False,
+    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": False, "puck": "", "anatomy": True,
     "train_dir": str(Path.home() / "Documents" / "Crown Matcher training"),
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
@@ -367,6 +367,7 @@ class Audit:
 
 
 AUDIT = Audit()
+SESSION_CONFIRMED = set()  # files confirmed in earlier photos this session ("Remove confirmed files from the list")
 
 
 class Job:
@@ -540,6 +541,96 @@ class Prep:
 PREP = Prep()
 
 
+class Reports:
+    """Experimental: nesting reports (PDF only, every subfolder) read in the background for the
+    chosen dates. Works with any nesting software whose reports list the STL file names; for
+    Oqcam reports the puck number, shade and part numbers are read too."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.key, self.state, self.text, self.nests = None, "idle", "", []
+
+    def start(self, rdir, d_from, d_to):
+        key = (str(rdir), str(d_from), str(d_to))
+        with self.lock:
+            if key == self.key and self.state in ("running", "ready"):
+                return
+            self.key, self.state, self.text, self.nests = key, "running", "Reading nesting reports", []
+        threading.Thread(target=self._work, args=(key,), daemon=True).start()
+
+    def _work(self, key):
+        rdir, d0, d1 = key
+        try:
+            if not rdir or not Path(rdir).is_dir():
+                raise RuntimeError(f"Nesting reports folder not found: {rdir or '(not set)'}")
+            nests = nr.scan_reports(rdir, date.fromisoformat(d0), REPORT_CACHE, day_to=date.fromisoformat(d1),
+                                    log=lambda m: JOB.say(line=m),
+                                    progress=lambda k, n: setattr(self, "text", f"Reading nesting reports {k + 1} of {n}"))
+            merged = {}
+            for n in nests:  # one puck can appear on several pages or in re-exported copies
+                m = merged.setdefault(n.get("nest_id") or "", dict(n, parts=[]))
+                have = {q["filename"].lower() for q in m["parts"]}
+                m["parts"] += [q for q in n["parts"] if q["filename"].lower() not in have]
+            with self.lock:
+                if self.key == key:
+                    self.nests, self.state = list(merged.values()), "ready"
+                    self.text = f"{len(merged)} pucks in the nesting reports"
+        except Exception as e:
+            with self.lock:
+                if self.key == key:
+                    self.state, self.text = "error", str(e)
+
+    def status(self):
+        with self.lock:
+            return {"state": self.state, "text": self.text,
+                    "pucks": [{"id": n.get("nest_id", ""), "shade": n.get("shade", ""), "parts": len(n["parts"]),
+                               "milled": n.get("nc_time", "")} for n in sorted(self.nests, key=lambda n: n.get("nest_id", ""))]}
+
+    def wait(self, rdir, d_from, d_to, say=lambda t: None, timeout=900):
+        self.start(rdir, d_from, d_to)
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            with self.lock:
+                st, text, nests = self.state, self.text, list(self.nests)
+            if st == "ready":
+                return nests
+            if st == "error":
+                raise RuntimeError(text)
+            say(text)
+            time.sleep(0.3)
+        raise RuntimeError("Reading the nesting reports took too long.")
+
+
+REPORTS = Reports()
+
+
+def report_candidates(cfg, files, lib, d_from, d_to, say=lambda t: None, log=lambda m: None):
+    """The same in every mode: only the STL files listed in the nesting reports for these dates
+    (all pucks, or the one chosen under Puck), with puck and part numbers attached."""
+    rdir = str(cfg.get("reports_dir") or "").strip().strip('"')
+    nests = REPORTS.wait(rdir, d_from, d_to, say)
+    puck = str(cfg.get("puck") or "").strip()
+    if puck:
+        nests = [n for n in nests if n.get("nest_id") == puck]
+        if not nests:
+            raise RuntimeError(f"Puck {puck} isn't in the nesting reports for these dates.")
+    if not nests:
+        raise RuntimeError("No nesting reports were found for these dates.")
+    entries, rows = nr.build_entries(nests, files, log=log)
+    if not entries:
+        raise RuntimeError("None of the parts in the nesting reports match an STL file from these dates.")
+    by_name = {Path(e["stl"]).name.lower(): e for e in entries}
+    out = []
+    for c in lib:
+        e = by_name.get(c.file.lower())
+        if e:
+            out.append(cm.Candidate(c.file, c.shade, c.case, c.unit, e.get("nest_id", ""), e.get("part_id", ""),
+                                    list(c.poses), list(c.masks), list(c.heights)))
+    where = f"puck {puck}" if puck else f"{len(nests)} pucks"
+    log(f"Nesting reports: {len(out)} candidate files from {where}")
+    return out, rows
+
+
 class LiveControl:
     """The one live session: camera, its candidate files (from the background preparation)
     and the user's settings."""
@@ -582,6 +673,11 @@ class LiveControl:
             try:
                 files, lib = PREP.get(dirs, day, lambda t, f: setattr(sess, "hint", t))
                 self.paths = {Path(p).name: Path(p) for p in files}
+                cfg = load_settings()
+                if cfg.get("use_reports"):
+                    d0, d1 = (date.fromisoformat(x) for x in day.split(".."))
+                    lib, _ = report_candidates(cfg, files, lib, d0, d1, say=lambda t: setattr(sess, "hint", t),
+                                               log=lambda m: JOB.say(line=m))
                 sess.set_pool(lib)
                 sess.hint = f"{len(lib)} STL files ready. Place a crown under the camera."
             except Exception as e:
@@ -933,29 +1029,17 @@ def _run(job, cfg):
     job.say(line=f"{len(files)} STL files from {span} in {where}")
     if not files:
         raise RuntimeError(f"No STL files from {span} were found in {where}. Check the dates and the folders.")
-    if use_reports:  # experimental: keep only parts listed in the nesting reports
-        rdir = str(cfg.get("reports_dir") or "").strip().strip('"')
-        if not rdir or not Path(rdir).is_dir():
-            raise RuntimeError(f"Nesting reports folder not found: {rdir or '(not set)'}. "
-                               "Set it under Advanced, or turn off Nesting reports.")
+    if use_reports:  # experimental: keep only parts listed in the nesting reports (same as live mode)
         job.say(stage="Reading nesting reports", progress=0.3)
-        nests = nr.scan_reports(rdir, d_from, REPORT_CACHE, log=lambda m: job.say(line=m), day_to=d_to)
-        if not nests:
-            raise RuntimeError(f"No nesting reports from {span} were found in {rdir}.")
-        entries, report_rows = nr.build_entries(nests, files, log=lambda m: job.say(line=m))
-        batch_dir = run_dir / "batch"
-        batch_dir.mkdir(exist_ok=True)
-        (batch_dir / "batch.json").write_text(json.dumps(entries, indent=1))
-        with open(batch_dir / "report_parts.csv", "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=list(report_rows[0].keys()) if report_rows else ["part_id"])
-            w.writeheader()
-            w.writerows(report_rows)
+        lib, report_rows = report_candidates(cfg, files, lib, d_from, d_to, say=lambda t: job.say(stage=t),
+                                             log=lambda m: job.say(line=m))
         job.notes = [f"{r['nest_id']}  {r['filename']}: {r['notes']}" for r in report_rows if r["notes"]]
-        if not entries:
-            raise RuntimeError(f"None of the parts in the reports match an STL file from {span}.")
-        lib = cm.build_library(batch_dir, cache_dir=CACHE_DIR)
     if not lib:
         raise RuntimeError("None of those STL files has a 7-digit case number in its name.")
+    if cfg.get("live_eliminate") and SESSION_CONFIRMED:
+        before = len(lib)
+        lib = [c for c in lib if c.file not in SESSION_CONFIRMED]
+        job.say(line=f"{before - len(lib)} files already confirmed earlier this session left out")
     lib = [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks), list(c.heights))
            for c in lib]  # private copy: outlines get prepared for this photo
     cases = len({c.case for c in lib})
@@ -1024,6 +1108,7 @@ def _run(job, cfg):
                           textured=info.get("textured"), thresholds={"diff": ok_diff, "margin": ok_margin},
                           display_ppm=round(cm.PPM * scale, 3))
         job.version += 1
+    SESSION_CONFIRMED.update(r["file"] for r in rows if r["status"] == "OK" and r.get("file"))
     tally = {k: sum(1 for r in rows if r["status"] == k) for k in ("OK", "REVIEW", "UNMATCHED")}
     job.say(line=f"Photo mode: {len(dets)} crowns - {tally['OK']} matched, {tally['REVIEW']} to review, "
                  f"{tally['UNMATCHED']} without a matching file")
@@ -1051,6 +1136,8 @@ def apply_decision(det, cand):
         crown.update(upd)
         crown["decision"] = "none" if cand is None else "confirmed"
         JOB.say(line=f"Photo mode: crown #{det} " + ("marked as no match" if cand is None else f"confirmed as {upd['case']} ({upd['file']})"))
+        if cand is not None and upd.get("file"):
+            SESSION_CONFIRMED.add(upd["file"])
         return crown
     raise RuntimeError(f"Crown {det} is not in the results.")
 
@@ -1140,7 +1227,9 @@ class Handler(BaseHTTPRequestHandler):
                 # default day: the previous workday - crowns out of the oven today were designed
                 # and milled the workday before (and the one before that)
                 d0, d1 = cm.default_range()
-                return self._send(200, dict(load_settings(), mode="static", theme="dark", day_from=str(d0), day_to=str(d1),
+                saved = load_settings()
+                return self._send(200, dict(saved, mode="static", theme=saved.get("theme") if saved.get("theme") in ("dark", "light") else "dark",
+                                            settings_file=str(SETTINGS_FILE), day_from=str(d0), day_to=str(d1),
                                             today=str(date.today()), version=VERSION))
             if u.path == "/api/job":
                 since = int(q.get("since", 0))
@@ -1165,6 +1254,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, LIVE.sess.state())
             if u.path == "/api/camera/status":
                 return self._send(200, CAM.status())
+            if u.path == "/api/pucks":
+                return self._send(200, REPORTS.status())
             if u.path == "/api/train/focus":
                 return self._send(200, train_focus())
             if u.path == "/api/live/cameras":
@@ -1321,6 +1412,9 @@ class Handler(BaseHTTPRequestHandler):
                 if dirs:
                     a, b = date_range(body)
                     PREP.start(dirs, range_key(a, b))
+                    cfg = load_settings()
+                    if cfg.get("use_reports"):
+                        REPORTS.start(str(cfg.get("reports_dir") or "").strip().strip('"'), a, b)
                 return self._send(200, PREP.status())
             if u.path == "/api/run":
                 if JOB.state == "running":

@@ -19,7 +19,7 @@ Switch **Live** on in the top bar. The screen changes for working with a fixed c
 1. Plug in the camera by USB and choose it under **Camera → Source** (choosing another camera while one runs switches to it straight away); cameras are listed by name, without opening them. If the list looks wrong (after plugging a camera in or out), press the round-arrow button next to it. Press **Start camera**. A 4K camera can take a while to deliver its first picture; the program tries DirectShow first, then Windows Media Foundation, and gives up after a minute with a message instead of hanging.
 2. Keep one printed marker - cut out, not on the print sheet; live mode needs only one - in a corner of the view, clear the surface and press **Calibrate** (it pulses after the camera starts until you do). In one go it lets the camera focus, locks focus and exposure, reads the scale from the marker and learns what the empty surface looks like. Press it again whenever the set-up changes. **Camera settings…** opens the driver's own controls.
 3. Enter the marker's measured size under Advanced → Printed marker (the program also fits the size to the crowns, see Size below).
-4. The word under Calibrate says how the picture looks for matching ("Good", or e.g. "Too bright", "Blurry", "Too far", "Lighting", "Cut markers" when markers are still on the print sheet, "Marker" when the marker isn't visible, "Recalibrate" when the marker looks a different size because the camera moved). It only turns orange or red, and pulses slowly, when something really gets in the way; it never stops anything. Click it for what to do.
+4. The word under Calibrate says how the picture looks for matching ("Good", or e.g. "Too bright", "Blurry", "Too far", "Lighting", "Crown detail" when crowns show no surface detail, "Cut markers" when markers are still on the print sheet, "Marker" when the marker isn't visible, "Recalibrate" when the marker looks a different size because the camera moved). It only turns orange or red, and pulses slowly, when something really gets in the way; it never stops anything. Click it for what to do.
 
 Under Advanced (live mode): **Camera resolution**, **Lock focus and exposure** (on by default) and **Remove confirmed files from the list** (off by default: STL files always stay available, even after their crown was taken away).
 
@@ -44,7 +44,7 @@ Every live crown (identified, confirmed, taken away, cleared) is recorded in the
 
 `python test_live.py <STL folder> <folder with camera pictures> --marker-outline 35` replays camera pictures named after their case (e.g. `1927396 (1).jpg`, `1927396 (2).jpg`) as a live session and reports the results.
 
-The program always starts in photo mode, in the dark look. See `CHANGELOG.md` (or ? → Changelog in the program) for what changed in each version.
+The program always starts in photo mode. Your choices (look, folders, camera, options) are remembered in a settings file; Advanced shows where it is. See `CHANGELOG.md` (or ? → Changelog in the program) for what changed in each version.
 
 ## Settings
 
@@ -59,6 +59,8 @@ The program always starts in photo mode, in the dark look. See `CHANGELOG.md` (o
 
 **Advanced**
 
+- **Remove confirmed files from the list** (off by default): a confirmed file isn't offered again this session.
+- **Include crown anatomy** (on by default): groundwork for comparing cusps, fissures and the cavity; no effect until the camera shows surface detail.
 - **Appearance:** dark (default), light, or patriot (flag stripes, a flag and an eagle, and an air horn on every button press and every crown identified; inches only while it's on). Patriot mode is switched on automatically on July 4th. Its **Air horn** switch turns the horn back on with one click; turning it off takes three confirmations, and the last Confirm button only becomes available after a 10-second countdown.
 - **Units:** metric (mm) or imperial (in), for every length shown and entered.
 - **Printed marker:** what one printed marker measures across its dashed outline (38 mm / 1.50 in at true size). If your printer shrank the sheet, enter what you measure. The program also checks the scale against the STL files and corrects it if it's clearly off.
@@ -172,14 +174,11 @@ Every run and decision is recorded in the audit trail (see Settings → Audit Tr
 
 ## Nesting reports (experimental)
 
-Turn this on under Advanced and choose the folder with the nesting report PDFs (subfolders are searched).
+Turn this on under Advanced and choose the folder with the nesting report PDFs. Every subfolder is searched; only PDF files are read (the .nc files next to them are ignored). Reports are read with OCR (Tesseract is included in the program).
 
-For the chosen dates, the program reads each report's pucks and part file names. Only those parts become candidates, and each puck's shade is used.
+The reports limit the candidates to the STL files listed in them for the chosen dates, in photo, live and training mode alike. Any nesting software whose reports list the STL file names works; for Oqcam reports the puck number, shade and part numbers are read too (other reports count as one puck per PDF).
 
-The report PDFs seen so far are pictures of the pages. They are read with OCR (Tesseract), which the packaged program includes when it was available at build time. Every file name read from a report is checked against the real STL files from those days:
-
-- If OCR misread a character, the program settles the case number first and then picks the closest file name within that case.
-- A clean case number with no matching file is never swapped for a similar one.
+**Puck** (under the dates) narrows it further to one puck. Sorting one puck at a time leaves far fewer look-alikes: on the training pictures of crowns in eight sample pucks, the right case came first for 14 of 17 crowns with all 242 STL files of those dates, and for 17 of 17 with only the crown's own puck.
 
 ## Building Crown Matcher.exe
 

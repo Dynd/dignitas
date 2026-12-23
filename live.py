@@ -582,6 +582,25 @@ class LiveSession:
             self._render(f)
 
     # ---- picture health (passive: only says something when matching really suffers)
+    def _crown_detail(self, f):
+        """Brightness, contrast and share of clipped pixels inside the crowns on the surface (None
+        if there are none): is there surface detail to compare, or is it washed out or too dark?"""
+        with self.lock:
+            contours = [e["contour"] for e in self.tracks if e.get("contour") is not None]
+        if not contours:
+            return None
+        sc = 0.5
+        g = cv2.cvtColor(cv2.resize(f, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB)[..., 0]
+        m = np.zeros(g.shape, np.uint8)
+        for c in contours:
+            cv2.drawContours(m, [(c * sc).astype(np.int32)], -1, 1, -1)
+        m = cv2.erode(m, np.ones((7, 7), np.uint8))  # leave the edge out: only the crown's surface
+        vals = g[m > 0].astype(np.float32)
+        if vals.size < 200:
+            return None
+        hp = np.abs(g.astype(np.float32) - cv2.GaussianBlur(g.astype(np.float32), (0, 0), 3))[m > 0]
+        return float(np.median(vals)), float(np.percentile(hp, 75) * 2), float(np.mean(vals >= 250))
+
     def _sheet_not_cut(self, f):
         """Markers left on the print sheet: more than one marker in view (the sheet holds four), or
         white paper reaching well beyond the marker's own small white border."""
@@ -668,6 +687,19 @@ class LiveSession:
         if surf is not None and surf.mean() < 0.3:
             return ("Surface", "warn", "Only a small part of the picture looks like a plain work surface.",
                     "Use a plain matte surface that fills most of the view, without patterns or seams.")
+        detail = self._crown_detail(f)
+        if detail is not None:
+            med, contrast, clipped = detail
+            if med > 190 and (contrast < 3.0 or clipped > 0.4):
+                return ("Crown detail", "warn", "The crowns look flat white: the camera shows no surface detail (cusps, fissures, the cavity). "
+                        "Outlines still work, but crown anatomy can't be compared.",
+                        "Lower the exposure in Camera settings until the crowns look off-white, or add soft light from one side, then press Calibrate.")
+            if med < 80:
+                return ("Crown detail", "warn", "The crowns look dark grey: too little light on them to show surface detail.",
+                        "Raise the exposure in Camera settings or add light, then press Calibrate.")
+            if contrast < 1.5:
+                return ("Crown detail", "warn", "The crowns look evenly flat: the light is so even that cusps and fissures cast no shading.",
+                        "Add soft light from one side (a lamp low at one side of the mat), then press Calibrate.")
         if getattr(self, "light_changed", False):
             return ("Lighting", "warn", "Most of the surface looks different from when it was learned (the light or the camera's "
                     "brightness changed), so crowns can't be told apart from the surface.",

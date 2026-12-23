@@ -139,6 +139,28 @@ def parse_page_text(text):
     return page
 
 
+GENERIC_STL_RE = re.compile(r"((?:[A-Za-z0-9,.+\-]+\s+){0,4}[0-9OoIl]{7}(?:\s+[A-Za-z]+)?)\s*\.\s*s\s*t\s*[lI1|]", re.I)
+
+
+def generic_parts(text):
+    """Any nesting software: every STL file name in the text (shade/unit words, then a 7-digit
+    case number, then .stl). Used when a report isn't laid out like an Oqcam report."""
+    parts, seen = [], set()
+    for line in text.splitlines():
+        for m in GENERIC_STL_RE.finditer(line):
+            toks = m.group(1).split()
+            while len(toks) > 1 and (re.match(r"^\d+,[A-Za-z]", toks[0]) or re.match(r"^[a-z]{1,3}$", toks[0]) or re.match(r"^\W+$", toks[0])):
+                toks.pop(0)  # a label like "2,A2" or a stray letter from a thumbnail picture
+            fname = _clean_filename(" ".join(toks) + ".stl")
+            meta = cm.parse_filename(fname)
+            if not meta or fname.lower() in seen:
+                continue
+            seen.add(fname.lower())
+            parts.append({"part_id": "", "filename": fname, "case": meta[1], "unit": meta[2],
+                          "shade_file": _fix_shade(meta[0]) if meta[0] else "", "modified": ""})
+    return parts
+
+
 def read_report(path, tess=None):
     """All nests in one report PDF. Pages without their own nest ID continue the previous nest."""
     from pypdf import PdfReader
@@ -165,6 +187,13 @@ def read_report(path, tess=None):
                 continue
             text = ocr_image(arr, tess)
         p = parse_page_text(text)
+        if not p["parts"]:
+            p["parts"] = generic_parts(text)  # another program's report: just the STL names
+        if not p["nest_id"] and not nests:
+            p["nest_id"] = Path(path).stem  # no puck number in the report: the file is the puck
+        if not p["shade"] and p["parts"]:
+            shades = [q["shade_file"] for q in p["parts"] if q["shade_file"]]
+            p["shade"] = max(set(shades), key=shades.count) if shades else ""
         if not p["nest_id"] and nests and p["parts"]:
             nests[-1]["parts"] += p["parts"]
         elif p["nest_id"] or p["parts"]:
@@ -189,8 +218,8 @@ def scan_reports(folder, day, cache_file=None, progress=None, log=print, day_to=
     start, end = cm.day_window(day, day_to)
     lo, hi = (start - timedelta(days=1)).timestamp(), (end + timedelta(days=1)).timestamp()
     pdfs = []
-    for p in folder.rglob("*"):
-        if p.suffix.lower() == ".pdf" and p.is_file():
+    for p in folder.rglob("*.[pP][dD][fF]"):  # only report PDFs, in every subfolder; .nc files are never read
+        if p.is_file():
             try:
                 st = p.stat()
             except OSError:
@@ -268,9 +297,10 @@ def build_entries(nests, stl_files, log=print):
     seen, entries, rows = set(), [], []
     for n in sorted(nests, key=lambda n: n.get("nc_time") or n.get("file_time") or "", reverse=True):
         for part in n["parts"]:
-            if part["part_id"] in seen:  # same part in a re-exported report
+            pkey = part["part_id"] or (n.get("nest_id", "") + "|" + part["filename"].lower())
+            if pkey in seen:  # same part in a re-exported report (or the same page read twice)
                 continue
-            seen.add(part["part_id"])
+            seen.add(pkey)
             want = re.sub(r"\s+", " ", part["filename"].lower())
             hit, how = (want, "exact") if want in idx else (None, "")
             if not hit:
