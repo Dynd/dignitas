@@ -91,9 +91,9 @@ The right side shows **How sure the program is** for each kind of crown (crowns 
 
 If the right case's STL files aren't in the chosen dates, the program looks the case up by name in the STL folders (outside the dates too), uses those files from then on and says so; if there is no file at all, it says that.
 
-Each answer saves the camera picture (named after the right case, e.g. `1929662 (2).jpg`), the empty surface, the right case's STL files (and the file of the case it was mistaken for) and a line in `samples.csv`: what the program said, the right case, whether the right case was in the dates, its rank among the suggestions, the five closest cases, the outline difference and lead, the size and the number of files in the dates. to "Crown Matcher training <date>" in the **Training folder output**. Send that folder to have the program's rules improved. The program itself keeps no database: everything it knows is in its rules, and the training folder is only material to improve them.
+Each answer saves the camera picture (named after the right case, e.g. `1929662 (2).jpg`), the empty surface, the right case's STL files (and the file of the case it was mistaken for) and a line in `samples.csv`: what the program said, the right case, whether the right case was in the dates, its rank among the suggestions, the five closest cases, the outline difference and lead, the size and the number of files in the dates. to the session's own folder in the **Training folder output**, e.g. "Crown Matcher training 2026-12-23 1432" (date and time of its first answer; a folder is only made once something is saved). Send that folder to have the program's rules improved. The program itself keeps no database: everything it knows is in its rules, and the training folder is only material to improve them.
 
-The right side also shows a Recent crowns list and the size of today's training folder, with a warning when it gets close to the 500 MB that can be uploaded at once.
+The right side also shows a Recent crowns list and the size of this session's training folder, with a warning when it gets close to the 500 MB that can be uploaded at once.
 
 ## Sprue leftovers
 

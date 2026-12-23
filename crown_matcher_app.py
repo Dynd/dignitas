@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.5.7"  # the interface checks it carries the same number
+VERSION = "2.5.8"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -713,19 +713,40 @@ def crown_category(e, truth, per_case):
     return "other"
 
 
-def train_folder():
+TRAIN = {"folder": None}  # this training session's folder, made at its first answer
+
+
+def train_root():
     cfg = load_settings()
-    return Path(str(cfg.get("train_dir") or DEFAULTS["train_dir"]).strip().strip('"')) / f"Crown Matcher training {date.today()}"
+    return Path(str(cfg.get("train_dir") or DEFAULTS["train_dir"]).strip().strip('"'))
+
+
+def train_start():
+    """Training mode was opened: a new session, so the next answer starts a new folder."""
+    TRAIN["folder"] = None
+
+
+def train_folder(create=False):
+    """One folder per training session, e.g. "Crown Matcher training 2026-12-23 1432" (date and the
+    time of the session's first answer). Nothing is made until an answer is actually saved."""
+    if TRAIN["folder"] is None and create:
+        base = train_root() / f"Crown Matcher training {date.today()} {datetime.now():%H%M}"
+        folder, k = base, 2
+        while folder.exists():
+            folder = base.with_name(f"{base.name} ({k})")
+            k += 1
+        TRAIN["folder"] = folder
+    return TRAIN["folder"]
 
 
 UPLOAD_LIMIT_MB = 500  # what one upload of a training folder can be
 
 
 def train_size():
-    """Size of today's training folder (the folder that gets zipped and sent), in MB."""
+    """Size of this session's training folder (the folder that gets zipped and sent), in MB."""
     root = train_folder()
     total = 0
-    if root.exists():
+    if root is not None and root.exists():
         for f in root.rglob("*"):
             with contextlib.suppress(OSError):
                 if f.is_file():
@@ -738,9 +759,8 @@ def train_focus():
     """How sure the program is per kind of crown (%), least sure first: the built-in rate from
     the training pictures, blended with today's training answers."""
     stats = {k: [0, 0] for k, *_ in TRAIN_FOCUS}
-    f = train_folder() / "samples.csv"
-    if f.exists():
-        with open(f, newline="", encoding="utf-8") as fh:
+    for f in train_root().glob(f"Crown Matcher training {date.today()}*/samples*.csv"):  # every session today
+        with contextlib.suppress(OSError), open(f, newline="", encoding="utf-8") as fh:
             for row in csv.DictReader(fh):
                 k = row.get("kind") or "other"
                 if k in stats:
@@ -805,13 +825,15 @@ def train_answer(body):
         said, said_file = e.get("case") or "", e.get("file") or ""
     correct = bool(body.get("correct"))
     truth = said if correct else str(body.get("case") or "").strip()
+    if correct and not said:  # the program said "No file" and that was right
+        truth, body["nofile"] = "", True
     if re.fullmatch(r"no\s*-?\s*files?", truth, re.I):  # typed "No file"
         truth, body["nofile"] = "", True
     if not correct and not re.fullmatch(r"\d{7}", truth or "") and not body.get("nofile"):
         raise RuntimeError('Type the 7-digit case number, or "No file" if this crown has no STL file.')
     if body.get("nofile"):
         truth = "nofile"
-    root = train_folder()
+    root = train_folder(create=True)  # the session's folder is made at its first answer
     (root / "pictures").mkdir(parents=True, exist_ok=True)
     (root / "stl").mkdir(parents=True, exist_ok=True)
     n = 1 + sum(1 for p in (root / "pictures").glob(f"{truth} (*).jpg"))
@@ -868,6 +890,9 @@ def train_answer(body):
     try:
         if correct and said_file:
             sess.confirm(e["id"], file=said_file)
+        elif correct and truth == "nofile":
+            with sess.lock:
+                e["decision"] = "nofile"
         elif truth != "nofile" and any(c.case == truth for c in sess.pool_all):
             sess.confirm(e["id"], case=truth)
             with sess.lock:
@@ -1412,6 +1437,9 @@ class Handler(BaseHTTPRequestHandler):
                 if LIVE.sess is None:
                     raise RuntimeError("Live mode isn't running.")
                 return self._send(200, LIVE.sess.confirm(body.get("entry"), body.get("file"), body.get("case"), bool(body.get("skip"))))
+            if u.path == "/api/train/start":
+                train_start()
+                return self._send(200, {"ok": True})
             if u.path == "/api/train/answer":
                 return self._send(200, train_answer(body))
             if u.path == "/api/live/undo":

@@ -2,6 +2,10 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.5.8
+- Training mode: when the program rightly says "No file", CORRECT can now be pressed (it was greyed out); the picture is saved as a crown without an STL file.
+- Training mode: every training session gets its own folder, named with the date and the time of its first answer (e.g. "Crown Matcher training 2026-12-23 1432"), so several sessions on one day no longer share a folder. A folder is only made once an answer is actually saved; opening Training without answering leaves nothing behind. The 500 MB warning counts the current session's folder.
+
 ## 2.5.7
 - Fixed: live mode showed a second Camera and STL files section (a copy left behind by an edit in 2.5.6).
 - Training mode: a Recent crowns list like in live mode, showing which crowns were saved.
