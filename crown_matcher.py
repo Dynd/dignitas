@@ -143,7 +143,10 @@ def stable_poses(tris, min_prob=0.005, max_poses=14):
     return keep or out[:1]
 
 
-def render_silhouette(tris_rot, ppm=PPM, pad=3):
+STL_PPM = 20.0  # STL outlines are drawn at 0.05 mm (photos are measured at PPM, 0.1 mm)
+
+
+def render_silhouette(tris_rot, ppm=STL_PPM, pad=3):
     """Top-down silhouette of a posed mesh. Camera looks down -z, so image rows
     run toward -y; this keeps handedness (no accidental mirror image)."""
     n = np.cross(tris_rot[:, 1] - tris_rot[:, 0], tris_rot[:, 2] - tris_rot[:, 0])
@@ -160,7 +163,16 @@ def render_silhouette(tris_rot, ppm=PPM, pad=3):
 
 # ---------------------------------------------------------------- shape descriptor
 NA = 360          # outline signature: outer radius in 360 directions
-MPPM = PPM / 2    # resolution of the overlap check (0.2 mm pixels)
+# Resolution of the outline comparison: 0.05 mm pixels, or 0.1 mm with the "Speed" option
+# (set_fast_matching). Live and training mode also measure crowns at this resolution; photo mode
+# measures at 0.1 mm (that's the detail a phone photo of the whole board holds).
+MPPM = float(os.environ.get("CM_MPPM", 20.0))
+
+
+def set_fast_matching(on):
+    """Speed: compare outlines at 0.1 mm instead of 0.05 mm (a little less accurate)."""
+    global MPPM
+    MPPM = 10.0 if on else 20.0
 
 
 @dataclass
@@ -172,6 +184,7 @@ class Shape:
     length: float      # mm, along the principal axis
     width: float       # mm
     sig: np.ndarray    # (NA,) outer radius in mm from the centroid, by direction
+    res: float = 20.0  # mask pixels per mm (0.05 mm: live / training; 0.1 mm: photo mode, Speed)
 
 
 def _signature(contour, cx, cy, ppm):
@@ -187,7 +200,21 @@ def _signature(contour, cx, cy, ppm):
     return sig
 
 
-def make_shape(mask, ppm=PPM) -> Shape:
+PHOTO_RES = 10.0  # photo mode compares at 0.1 mm: a phone photo of a whole board holds no finer detail
+
+
+def _to_photo_res(mask):
+    """An STL outline drawn at 0.05 mm, brought to photo mode's 0.1 mm the way drawing it at 0.1 mm
+    would: a pixel counts when any part of it is covered (as the triangle filling does)."""
+    k = int(round(STL_PPM / PHOTO_RES))
+    if k <= 1:
+        return mask
+    h, w = mask.shape[:2]
+    m = mask[:h - h % k, :w - w % k] > 0
+    return (m.reshape(h // k, k, w // k, k).max(axis=(1, 3)) * 255).astype(np.uint8)
+
+
+def make_shape(mask, ppm=PPM, res=None) -> Shape:
     m = (mask > 0).astype(np.uint8)
     cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     cont = max(cnts, key=cv2.contourArea)
@@ -198,10 +225,11 @@ def make_shape(mask, ppm=PPM) -> Shape:
     pts = cont.reshape(-1, 2) - [cx, cy]
     u = pts @ np.array([np.cos(ang), np.sin(ang)])
     v = pts @ np.array([-np.sin(ang), np.cos(ang)])
-    small = cv2.resize(m * 255, None, fx=MPPM / ppm, fy=MPPM / ppm, interpolation=cv2.INTER_AREA) > 127
-    return Shape(small.astype(np.uint8), cx * MPPM / ppm, cy * MPPM / ppm, mom["m00"] / ppm**2,
+    res = float(res or MPPM)
+    small = cv2.resize(m * 255, None, fx=res / ppm, fy=res / ppm, interpolation=cv2.INTER_AREA) > 127
+    return Shape(small.astype(np.uint8), cx * res / ppm, cy * res / ppm, mom["m00"] / ppm**2,
                  float(u.max() - u.min() + 1) / ppm, float(v.max() - v.min() + 1) / ppm,
-                 _signature(cont, cx, cy, ppm))
+                 _signature(cont, cx, cy, ppm), res)
 
 
 def sig_rms(a, B):
@@ -247,7 +275,7 @@ def align(a: Shape, b: Shape, angle):
         return iou, 99.0
     da = cv2.distanceTransform((~ea).astype(np.uint8), cv2.DIST_L2, 3)
     db = cv2.distanceTransform((~eb).astype(np.uint8), cv2.DIST_L2, 3)
-    return iou, float(0.5 * (da[eb].mean() + db[ea].mean()) / MPPM)
+    return iou, float(0.5 * (da[eb].mean() + db[ea].mean()) / a.res)
 
 
 # ---------------------------------------------------------------- candidate library
@@ -266,7 +294,7 @@ class Candidate:
 
 def _cache_key(path):
     st = Path(path).stat()
-    return hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v5".encode()).hexdigest()[:16]
+    return hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v7".encode()).hexdigest()[:16]
 
 
 def _cached(path, cache_dir):
@@ -299,16 +327,17 @@ def _silhouettes(path, cache_dir):
     if cpath.exists():
         z = np.load(cpath, allow_pickle=True)
         heights = list(z["heights"]) if "heights" in z else [3.0] * len(z["probs"])
-        return list(z["masks"]), list(z["probs"]), heights
+        return list(z["masks"]), list(z["probs"]), heights, list(z["masks10"])
     tris = load_stl(path)
     poses = stable_poses(tris)
-    masks = [render_silhouette(tris @ R.T) for _, R in poses]
+    masks = [render_silhouette(tris @ R.T) for _, R in poses]                    # 0.05 mm
+    masks10 = [render_silhouette(tris @ R.T, ppm=PHOTO_RES) for _, R in poses]  # 0.1 mm (photo mode, Speed)
     heights = [outline_height(tris @ R.T) for _, R in poses]
     probs = [pr for pr, _ in poses]
-    arr = np.empty(len(masks), dtype=object)
-    arr[:] = masks
-    np.savez_compressed(cpath, masks=arr, probs=np.array(probs), heights=np.array(heights))
-    return masks, probs, heights
+    arr, arr10 = np.empty(len(masks), dtype=object), np.empty(len(masks10), dtype=object)
+    arr[:], arr10[:] = masks, masks10
+    np.savez_compressed(cpath, masks=arr, masks10=arr10, probs=np.array(probs), heights=np.array(heights))
+    return masks, probs, heights, masks10
 
 
 SKIP_HOLIDAYS = True  # Advanced: "Skip holidays" (set from the settings)
@@ -461,17 +490,25 @@ def _silhouette_job(args):
         return None, f"{Path(path).name}: {e}"
 
 
-def open_masks(lib, open_mm=0.0, ppm=PPM):
-    """Shape descriptors for every candidate pose, opened like the photo outlines were."""
+MASKS10 = {}  # file name -> its outlines drawn at 0.1 mm (photo mode and the Speed option)
+
+
+def open_masks(lib, open_mm=0.0, fine=None):
+    """Shape descriptors for every candidate pose, opened like the photo outlines were. fine:
+    the 0.05 mm outlines (live and training mode); otherwise the 0.1 mm ones (photo mode, and
+    live with Speed) - both are drawn when a file is prepared, so switching needs no re-scan."""
+    fine = MPPM >= 20 if fine is None else fine
+    ppm, res = (STL_PPM, 20.0) if fine else (PHOTO_RES, PHOTO_RES)
     r = int(round(open_mm * ppm))
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)) if r > 0 else None
     for c in lib:
         shapes = []
-        for (pr, _), m in zip(c.poses, c.masks):
+        masks = c.masks if fine else (MASKS10.get(c.file) or [_to_photo_res(m) for m in c.masks])
+        for (pr, _), m in zip(c.poses, masks):
             mm = m
             if k is not None:
                 mm = cv2.morphologyEx(cv2.copyMakeBorder(m, r, r, r, r, cv2.BORDER_CONSTANT, value=0), cv2.MORPH_OPEN, k)
-            shapes.append((pr, make_shape(mm, ppm)))
+            shapes.append((pr, make_shape(mm, ppm, res)))
         c.poses = shapes
     return lib
 
@@ -617,7 +654,8 @@ def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files
         if res is None:
             print(f"  ! could not read {err}")
             continue
-        masks, probs, heights = res
+        masks, probs, heights, masks10 = res
+        MASKS10[fname] = list(masks10)
         c = Candidate(fname, shade.upper(), case, unit, nest_id, part_id)
         c.masks = list(masks)
         c.heights = list(heights)
@@ -931,7 +969,7 @@ def trim_sprue(mask, ppm=PPM, stub_mm=3.0, min_area_mm2=1.2, min_thick_mm=0.45):
     return (out * 255).astype(np.uint8) if mask.max() > 1 else out
 
 
-def detect(img, ppm=PPM, keepout=None, texture_mm=0.3, region=None):
+def detect(img, ppm=PPM, keepout=None, texture_mm=0.3, region=None, res=None):
     cnts = segment(img, ppm, keepout, texture_mm=texture_mm, region=region)
     row_h = 15 * ppm  # sort into reading order (rows, then columns)
     cnts.sort(key=lambda c: (int(cv2.boundingRect(c)[1] // row_h), cv2.boundingRect(c)[0]))
@@ -942,8 +980,8 @@ def detect(img, ppm=PPM, keepout=None, texture_mm=0.3, region=None):
         local = np.zeros((h + 6, w + 6), np.uint8)
         cv2.drawContours(local, [c - [x - 3, y - 3]], -1, 255, -1)
         trimmed = trim_sprue(local, ppm)
-        alt = make_shape(trimmed, ppm) if np.count_nonzero(trimmed) != np.count_nonzero(local) else None
-        dets.append(Detection(i + 1, c, make_shape(local, ppm), measure_color(lab_img, c, ppm), alt_shape=alt))
+        alt = make_shape(trimmed, ppm, res) if np.count_nonzero(trimmed) != np.count_nonzero(local) else None
+        dets.append(Detection(i + 1, c, make_shape(local, ppm, res), measure_color(lab_img, c, ppm), alt_shape=alt))
     return dets
 
 
@@ -1056,7 +1094,7 @@ def rescale_detections(dets, scale, offset_mm, ppm=PPM):
         if r:
             k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
             m = cv2.dilate(m, k) if offset_mm > 0 else cv2.erode(m, k)
-        out.append(Detection(d.idx, d.contour, make_shape(m, ppm), d.lab))
+        out.append(Detection(d.idx, d.contour, make_shape(m, ppm, d.shape.res), d.lab))
     return out
 
 
@@ -1172,7 +1210,7 @@ class SizeModel:
 
 def scaled_pool(pool, size, cache=None):
     """The files with every resting outline enlarged as this camera sees it."""
-    key = (size.key(), len(pool), pool[0].file if pool else "")
+    key = (size.key(), len(pool), pool[0].file if pool else "", pool[0].poses[0][1].res if pool and pool[0].poses else 0)
     if cache is not None and cache.get("key") == key:
         return cache["pool"]
     out = []
@@ -1182,7 +1220,7 @@ def scaled_pool(pool, size, cache=None):
             h = c.heights[k] if k < len(c.heights) else 3.0
             f = 1.0 / max(0.5, size.scale(h))
             m = cv2.resize(sh.mask, None, fx=f, fy=f, interpolation=cv2.INTER_NEAREST)
-            poses.append((pr, Shape(m, sh.cx * f, sh.cy * f, sh.area * f * f, sh.length * f, sh.width * f, sh.sig * f)))
+            poses.append((pr, Shape(m, sh.cx * f, sh.cy * f, sh.area * f * f, sh.length * f, sh.width * f, sh.sig * f, sh.res)))
         out.append(Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, poses, c.masks, c.heights))
     if cache is not None:
         cache.update(key=key, pool=out)
@@ -1381,6 +1419,98 @@ def second_look(base_ranked, extra_ranked, shape, ok_diff, ok_margin, n_crowns=1
     return c, e, lead, ("ok" if e <= lim_d and lead >= lim_m else "review")
 
 
+def confidence(diff, lead, long_piece=False):
+    """How likely a match is right, in %, from its outline difference and its lead over the next
+    case - fitted on all training answers so far (239 crowns, incl. crowns without a file):
+    around a lead of 0.03 about half are right, from 0.10 on about nine in ten."""
+    if diff is None:
+        return 0
+    d = float(diff) * (0.5 if long_piece else 1.0)  # bridges' outlines differ about twice as much (see accept_limits)
+    z = 2.755 + 43.85 * float(lead) - 35.55 * d
+    return int(round(100 / (1 + np.exp(-z))))
+
+
+class ShadeBaseline:
+    """Experimental shade matching with a LIVE baseline: each shade's colour as this camera and
+    this light show it right now, learned from the crowns matched surely in this session (live,
+    training) or on this board (photo). Nothing is kept from earlier days, so a different camera,
+    lamp or location simply builds its own baseline - no colour training is needed and nothing
+    goes stale. A shade only counts once 2 sure crowns of it have been seen; until then it costs
+    nothing. On your diffuse-light pictures, yellowness told A2 (+15.6) and A3 (+22.0) clearly
+    apart (spread about 1.5 within a shade); brightness varies too much with crown shape to use."""
+
+    def __init__(self, min_n=2, weight=0.012):
+        self.obs, self.min_n, self.weight = {}, min_n, weight
+
+    def add(self, shade, colour):
+        if colour is not None and shade:
+            self.obs.setdefault(shade.upper(), []).append(np.asarray(colour, float))
+
+    def ready(self, shade):
+        return len(self.obs.get((shade or "").upper(), [])) >= self.min_n
+
+    def _sigma(self):
+        spreads = [np.std([c[2] for c in v]) for v in self.obs.values() if len(v) >= 2]
+        return max(1.2, float(np.median(spreads))) if spreads else 2.0
+
+    def cost(self, colour, shade):
+        """Extra cost (outline units) when the crown's colour is far from the shade's baseline:
+        up to 3 x weight at three spreads or more; 0 when unknown."""
+        if colour is None or not self.ready(shade):
+            return 0.0
+        ref = np.mean(self.obs[shade.upper()], axis=0)
+        d = abs(float(colour[2]) - ref[2]) + 0.5 * abs(float(colour[1]) - ref[1])  # yellowness, a little redness
+        return self.weight * min(d / self._sigma(), 3.0)
+
+    def matrix(self, colours, pool):
+        C = np.zeros((len(colours), len(pool)))
+        for i, col in enumerate(colours):
+            if col is None:
+                continue
+            for j, c in enumerate(pool):
+                C[i, j] = self.cost(col, c.shade)
+        return C
+
+
+def crown_colour(lab8, mask, white=None):
+    """A crown's colour from an 8-bit Lab crop and its mask: median of its inside (rim, shine and
+    shadow left out), relative to the marker's white when known: (L % of white, a, b)."""
+    m = cv2.erode((mask > 0).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    if m.sum() < 30:
+        return None
+    v = lab8[m].astype(np.float32)
+    lo, hi = np.percentile(v[:, 0], [15, 85])
+    v = v[(v[:, 0] >= lo) & (v[:, 0] <= hi)]
+    if len(v) < 10:
+        return None
+    L, a, b = np.median(v, axis=0)
+    col = np.array([L * 100 / 255, a - 128, b - 128])
+    if white is not None:
+        col = np.array([col[0] / max(white[0], 1e-3) * 100, col[1] - white[1], col[2] - white[2]])
+    return col
+
+
+def marker_white(img, corners):
+    """The marker's white border (between the black square and the dashed line) in 8-bit Lab
+    terms (L 0-100, a, b around 0): the colour reference in every picture."""
+    ctr = corners.mean(0)
+    outer = cv2.convexHull((ctr + (corners - ctr) * 1.22).astype(np.int32))
+    inner = cv2.convexHull((ctr + (corners - ctr) * 1.04).astype(np.int32))
+    x, y, w, h = cv2.boundingRect(outer)
+    x, y = max(0, x), max(0, y)
+    crop = img[y:y + h, x:x + w]
+    if crop.size == 0:
+        return None
+    m = np.zeros(crop.shape[:2], np.uint8)
+    cv2.fillConvexPoly(m, outer - [x, y], 1)
+    cv2.fillConvexPoly(m, inner - [x, y], 0)
+    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)[m > 0].astype(np.float32)
+    if len(lab) < 30:
+        return None
+    L, a, b = np.median(lab, axis=0)
+    return np.array([L * 100 / 255, a - 128, b - 128])
+
+
 def accept_limits(ok_diff, ok_margin, long_piece, small=False):
     """Bridges' outlines can't be traced as tightly, but they rarely look like each other: allow
     a larger difference, and ask for a clearer lead. Small and narrow crowns (front teeth) have
@@ -1418,11 +1548,15 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.0
     shapes = [d.shape for d in dets]
     as_dict = lambda res: {r: (j["cand"], j["diff"], j["margin"]) if j["cand"] is not None else None for r, j in enumerate(res)}
     learned = {}
-    if use_color and not refs:  # pass 1 shape-only, then learn shade colours from confident matches
-        learned = learn_shade_refs(dets, lib, as_dict(judge(S, shapes, pool, ok_diff, ok_margin)), S)
-        refs = learned
-    Ccol = color_costs(dets, lib, refs or {}) if use_color else np.zeros_like(S)
-    wc = w_color if use_color else 0.0
+    Ccol, wc = np.zeros_like(S), 0.0
+    if use_color:  # experimental: the same live shade baseline as live mode, learned from this board
+        first = judge(S, shapes, pool, ok_diff, ok_margin)
+        base = ShadeBaseline()
+        for r, j in enumerate(first):
+            if j["cand"] is not None and j["status"] == "ok" and confidence(S[r, j["cand"]], j["margin"], shapes[r].length > 15) >= 90:
+                base.add(lib[j["cand"]].shade, dets[r].lab)
+        Ccol, wc = base.matrix([d.lab for d in dets], lib), 1.0
+        learned = {k: np.mean(v, axis=0).tolist() for k, v in base.obs.items()}
     res = judge(S, shapes, pool, ok_diff, ok_margin, Ccol=Ccol, w_color=wc)
     prior = puck_prior(pool, puck_of, [pool[j["cand"]].file for j in res if j["status"] == "ok"])
     if prior is not None:  # second look with the pucks the sure matches came from
@@ -1447,15 +1581,20 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.0
     owner_of = {j["cand"]: r for r, j in enumerate(res) if j["cand"] is not None}
     rows = []
     for r, d in enumerate(dets):
-        order = [int(c) for c in np.argsort(cost[r]) if np.isfinite(cost[r, c])][:n_alts]
-        alts = [_cand_info(lib, c, S[r, c]) for c in order]
+        order = [int(c) for c in np.argsort(S[r]) if np.isfinite(S[r, c])][:n_alts + 1]  # closest outlines first
+        alts = []
+        for c in order:
+            others = [float(S[r, k]) for k in order if k != c and lib[k].case != lib[c].case]
+            a = _cand_info(lib, c, S[r, c])
+            a["conf"] = confidence(S[r, c], (min(others) if others else unmatched_cost(d.shape)) - S[r, c], d.shape.length > 15)
+            alts.append(a)
         j = res[r]
         if r in looked:  # found a few workdays before the chosen dates
             c, e, lead, st = looked[r]
             rows.append(dict(det=d.idx, status="OK" if st == "ok" else "REVIEW", case=c.case, shade=c.shade, file=c.file,
                              nest_id=c.nest_id, part_id=c.part_id, diff=round(e, 3), margin=round(lead, 3), cand=None, alts=alts,
                              note="Found in a file from before the chosen dates", long=bool(d.shape.length > 15),
-                             small=is_small(d.shape), earlier=True))
+                             small=is_small(d.shape), earlier=True, conf=confidence(e, lead, d.shape.length > 15)))
             continue
         if j["cand"] is None:
             row = dict(det=d.idx, status="UNMATCHED", case="", shade="", file="", nest_id="", part_id="",
@@ -1470,9 +1609,21 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.0
             continue
         rows.append(dict(_cand_info(lib, j["cand"], S[r, j["cand"]]), det=d.idx, status="OK" if j["status"] == "ok" else "REVIEW",
                          margin=round(j["margin"], 3), alts=alts, note="", long=bool(d.shape.length > 15),
-                         small=is_small(d.shape)))
+                         small=is_small(d.shape), conf=confidence(S[r, j["cand"]], j["margin"], d.shape.length > 15)))
     matched = {row["cand"] for row in rows if row.get("cand") is not None}
     info["files_without_crown"] = [lib[j].file for j in range(len(lib)) if j not in matched]
+    # Wrong dates: the crowns' files aren't among the candidates. Then many crowns find no file and
+    # the size has to be bent a lot to make the rest fit (a board photo measured from four markers
+    # is normally within a few %). On the board photo matched against the wrong days: 36 of 111
+    # without a file, size bent to -8%, and 28 crowns wrongly accepted; with the right days: 4
+    # without a file, -2%. So then nothing is accepted automatically.
+    nofile_share = sum(1 for row in rows if row["status"] == "UNMATCHED") / max(1, len(rows))
+    if len(rows) >= 10 and (nofile_share > 0.2 or abs(size.c0 - 1.0) > 0.06):
+        info["dates_suspect"] = {"nofile": round(nofile_share * 100), "size": round((size.c0 - 1) * 100)}
+        for row in rows:
+            if row["status"] == "OK":
+                row["status"] = "REVIEW"
+                row["note"] = "These crowns don't fit the chosen dates well - check the dates."
     return rows, S, learned, info
 
 
@@ -1517,11 +1668,11 @@ def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, b
     say("Finding the crowns on the board", 0.20)
     textured = background == "carbon" or (background == "auto" and background_is_textured(rect))
     tex = 1.5 if textured else 0.3
-    dets = detect(rect, PPM, keepout, texture_mm=tex, region=region)
+    dets = detect(rect, PPM, keepout, texture_mm=tex, region=region, res=PHOTO_RES)
     say("Preparing the STL outlines for this photo", 0.55)
     log(f"{len(dets)} crowns found on the board ({'textured' if textured else 'plain'} background, "
         f"photo {rinfo.get('photo_px_per_mm', '?')} px/mm)")
-    open_masks(lib, tex if textured else 0.0)
+    open_masks(lib, tex if textured else 0.0, fine=False)  # photo mode: 0.1 mm (the photo's detail)
     rows, S, learned, minfo = run_matching(dets, lib, refs=refs, use_color=use_color, ok_diff=ok_diff,
                                            photo_px_per_mm=float(rinfo.get("photo_px_per_mm") or 10.0), puck_of=puck_of, extra=extra,
                                            ok_margin=ok_margin, calibrate=calibrate,

@@ -394,9 +394,13 @@ class LiveSession:
         self.calibrated = False
         self.sid = f"{time.time():.3f}"  # this camera session (crown numbers start again with each one)
         self.extra_pool = []   # second look: files from the workdays before the dates (set when ready)
+        self.use_shade = False  # experimental shade matching (live baseline, see cm.ShadeBaseline)
+        self.shades = cm.ShadeBaseline()
+        self._white = None
         self.on_sure = None    # called with a file name when a crown is surely matched
         self.error = None
-        self.eliminate = False   # confirmed files stay in the list unless this is switched on
+        self.eliminate = True    # confirmed files leave the list - two new crowns after their crown was taken away
+        self.bg_version = 0      # counts each newly learned empty surface (training saves each one once)
         self.identified = 0      # counts crowns given a case (the interface reacts to it)
         self.health = ("Good", "ok", "", "")
         self.last_frame_t = 0.0
@@ -507,6 +511,7 @@ class LiveSession:
             boxes.append((int(x0 - pad), int(y0 - pad), int(x1 + pad), int(y1 + pad)))
         self.marker_boxes = boxes
         self.marker_centres = {k: c.mean(axis=0) for k, c in obs.items()}  # where the marker was (for "Camera moved")
+        self.marker_corners = next(iter(obs.values()))  # its white border is the colour reference
         self.relearn = True
         return self.px_per_mm
 
@@ -778,7 +783,10 @@ class LiveSession:
             except cv2.error:
                 dfx = None
             deep = [] if dfx is None else [d for d in dfx.reshape(-1, 4) if d[3] / 256.0 / self.px_per_mm > 1.0]
-            if len(deep) >= 2 and cv2.contourArea(cnt) / self.px_per_mm ** 2 > 60:
+            # two crowns touch at a narrow contact; a bridge's units are joined by a wide connector
+            pts = [cnt[d[2]][0].astype(float) for d in deep]
+            neck = min((np.linalg.norm(a - b) for k, a in enumerate(pts) for b in pts[k + 1:]), default=99.0) / self.px_per_mm
+            if len(deep) >= 2 and neck < 3.0 and cv2.contourArea(cnt) / self.px_per_mm ** 2 > 60:
                 add("Crowns touching", "warn", "Two crowns seem to touch: their outlines run together, so neither can be matched.",
                     "Move the crowns apart so there is a little space around each.")
                 break
@@ -830,6 +838,7 @@ class LiveSession:
     def learn_background(self, frames):
         """Empty-surface picture: the per-pixel median of a few frames (crowns that move
         between them drop out). Also works out the work surface: the largest smooth area."""
+        self.bg_version = getattr(self, "bg_version", 0) + 1
         labs = [cv2.cvtColor(fr, cv2.COLOR_BGR2LAB) for fr in frames]
         med = np.median(np.stack(labs), axis=0).astype(np.uint8) if len(labs) > 1 else labs[0].copy()
         med = self._clean_background(med)
@@ -916,7 +925,7 @@ class LiveSession:
         work surface; without one yet, whatever is clearly brighter than the surface around it.
         Anything off the work surface (a carbon-fibre edge, a stand), touching the picture's
         edge (a hand, a sleeve) or on the marker is ignored."""
-        s = cm.PPM / self.px_per_mm
+        s = cm.MPPM / self.px_per_mm
         lo = 2.5 / self.px_per_mm
         small_f = cv2.resize(f, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA)
         lab_s = cv2.cvtColor(small_f, cv2.COLOR_BGR2LAB)
@@ -979,7 +988,7 @@ class LiveSession:
                 if not cnts:
                     continue
                 cnt = max(cnts, key=cv2.contourArea)
-                if cv2.contourArea(cnt) / cm.PPM ** 2 < 8:
+                if cv2.contourArea(cnt) / cm.MPPM ** 2 < 8:
                     continue
                 bx, by, bw, bh = cv2.boundingRect(cnt)
                 Hm, Wm = m.shape
@@ -999,12 +1008,13 @@ class LiveSession:
                     if Lin - Lring < 15 and float(np.abs(abin - abring).sum()) < 10:
                         continue  # looks just like the surface around it
                 (_, _), (rw, rh), _ = cv2.minAreaRect(cnt)
-                if min(rw, rh) / cm.PPM < 3.5 or max(rw, rh) / cm.PPM > 65:
+                if min(rw, rh) / cm.MPPM < 3.5 or max(rw, rh) / cm.MPPM > 65:
                     continue  # a sliver or something far longer than any bridge
                 gray = cv2.resize(lab_c[..., 0], (full.shape[1], full.shape[0]), interpolation=cv2.INTER_AREA)
-                trimmed = cm.trim_sprue(full, cm.PPM)  # a possible sprue leftover: also compared without it
-                alt = cm.make_shape(trimmed, cm.PPM) if np.count_nonzero(trimmed) != np.count_nonzero(full) else None
-                d = cm.Detection(0, cnt, cm.make_shape(full, cm.PPM), None, gray=gray, mask_ppm=full, alt_shape=alt)
+                colour = cm.crown_colour(lab_c, cv2.resize(full, (X1 - X0, Y1 - Y0), interpolation=cv2.INTER_NEAREST), self._white)
+                trimmed = cm.trim_sprue(full, cm.MPPM)  # a possible sprue leftover: also compared without it
+                alt = cm.make_shape(trimmed, cm.MPPM) if np.count_nonzero(trimmed) != np.count_nonzero(full) else None
+                d = cm.Detection(0, cnt, cm.make_shape(full, cm.MPPM), colour, gray=gray, mask_ppm=full, alt_shape=alt)
             else:
                 crop = cv2.resize(f[Y0:Y1, X0:X1], None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
                 dets = cm.detect(crop, cm.PPM, None, texture_mm=1.5 if self.textured else 0.3)
@@ -1020,12 +1030,35 @@ class LiveSession:
         out.sort(key=lambda t: -t[0].shape.area)
         return out
 
-    def _pool(self, keep_file=None):
+    REMOVE_AFTER = 2  # a confirmed file leaves the list once this many new crowns came after it
+
+    def removed_files(self):
+        """Files taken out of the list ("Remove confirmed files from the list"): a crown matched
+        surely (or confirmed), taken away, and since then two new crowns have been placed. Until
+        then its file stays, so a crown that's put back to check it again is still recognised -
+        and putting it back starts the count again. Crowns lying on the surface keep their file."""
         if not self.eliminate:
-            return list(self.pool_all)  # files stay available even after their crown was taken away
-        taken = {e["file"] for e in self.entries if e["decision"] in ("auto", "confirmed") and e["file"]}
-        taken.discard(keep_file)
-        return [c for c in self.pool_all if c.file not in taken]
+            return set()
+        last_done, on_surface = {}, {e.get("file") for e in self.tracks if e.get("file")}
+        for e in self.entries:
+            f = e.get("file")
+            if f and e["decision"] in ("auto", "confirmed") and e.get("_done_at") is not None:
+                last_done[f] = max(last_done.get(f, 0), e["_done_at"])
+        gone = set()
+        for f, at in last_done.items():
+            if f in on_surface:
+                continue
+            # new crowns since it was taken away that turned out to be OTHER crowns (a crown put back
+            # to re-check finds its own file again, so it doesn't count - and restarts the count)
+            later = sum(1 for e in self.entries if e["id"] >= at and e.get("file") and e.get("file") != f)
+            if later >= self.REMOVE_AFTER:
+                gone.add(f)
+        return gone
+
+    def _pool(self, keep_file=None):
+        removed = self.removed_files()
+        removed.discard(keep_file)
+        return [c for c in self.pool_all if c.file not in removed]
 
     def _size(self):
         return cm.SizeModel(self.scale_corr, self.px_per_mm, FOCAL_PX)
@@ -1059,6 +1092,15 @@ class LiveSession:
         return best, j["margin"], j["status"], [(c, v) for c, v in ranked if c.file not in exclude]
 
     def _analyse(self, f):
+        corners = getattr(self, "marker_corners", None)
+        if corners is not None:  # the colour reference for this picture (follows small light changes)
+            try:
+                self._white = cm.marker_white(f, corners)
+            except Exception:
+                self._white = None
+        return self._analyse_picture(f)
+
+    def _analyse_picture(self, f):
         if self.bg_lab is None or (self.relearn and not self.tracks):
             self._learn_empty(f)  # first still picture (crowns already lying there are painted out)
         objs = self._objects(f)
@@ -1209,6 +1251,7 @@ class LiveSession:
         return changed
 
     def _new_look(self, e, d):
+        e["looks"] = e.get("looks", 0) + 1  # each fresh look (moved, turned over, laid on its side)
         e["_det"] = d
         e["small"] = cm.is_small(d.shape)
         ranked = self._score(d, self._pool(keep_file=e.get("file") if e["decision"] in ("auto", "confirmed") else None))
@@ -1245,7 +1288,9 @@ class LiveSession:
         sure = [e["file"] for e in self.entries if e.get("file") and (e["decision"] in ("auto", "confirmed", "corrected")
                                                                       or (e.get("status") == "ok" and e not in todo))]
         prior = cm.puck_prior(spool, getattr(self, "puck_of", None), sure)  # experimental, nesting reports
-        res = cm.judge(S, [e["_det"].shape for e in todo], spool, *self.limits, nviews=[len(e["views"]) for e in todo], prior=prior)
+        C = self.shades.matrix([e["_det"].lab for e in todo], spool) if self.use_shade else None
+        res = cm.judge(S, [e["_det"].shape for e in todo], spool, *self.limits, nviews=[len(e["views"]) for e in todo], prior=prior,
+                       Ccol=C, w_color=1.0 if C is not None else 0.0)
         for e, j in zip(todo, res):
             ranked = [(c, v) for c, v in e["_ranked"] if c.file not in taken]
             best = spool[j["cand"]] if j["cand"] is not None else None
@@ -1257,7 +1302,8 @@ class LiveSession:
                     X, _ = cm.score_crowns([e["_det"]], xpool)
                     e["_extra_ranked"] = [(xpool[k], float(X[0, k])) for k in np.argsort(X[0]) if np.isfinite(X[0, k])][:6]
                     e["_extra_for"] = e["_det"]
-                xr = [(c, v) for c, v in e.get("_extra_ranked", []) if c.file not in taken]
+                gone = self.removed_files()
+                xr = [(c, v) for c, v in e.get("_extra_ranked", []) if c.file not in taken and c.file not in gone]
                 got = cm.second_look(ranked, xr, e["_det"].shape, *self.limits, n_crowns=len(todo), nviews=len(e["views"]))
                 if got:
                     c, val, lead, st = got
@@ -1278,6 +1324,10 @@ class LiveSession:
                 e["_counted"] = True
                 self.identified += 1
                 self.log(f"Live: crown {e['id']} identified as {e['case']} ({e['file']})")
+            if j["status"] == "ok" and not e.get("_shade_taught") and best is not None and \
+                    cm.confidence(e.get("diff"), j["margin"], e.get("length", 0) > 15) >= 90:
+                e["_shade_taught"] = True  # a very sure match: its colour joins the live baseline of its shade
+                self.shades.add(best.shade, e["_det"].lab)
 
     def _other_unit(self, e, best, ranked):
         """Crowns of one case are told apart by their own files (A1 1 ..., A1 2 ...). If this
@@ -1320,10 +1370,12 @@ class LiveSession:
     def _finish(self, e):
         """The crown was taken away: a confident match is confirmed automatically."""
         e.pop("_frame", None)
+        e["_done_at"] = self.next_id  # its file leaves the list after REMOVE_AFTER new crowns
         if e["decision"] is None:
             e["decision"] = "auto" if e.get("status") == "ok" else ("nofile" if e.get("status") == "none" else "skipped")
             self._save()
-            if e["decision"] == "auto" and e.get("file") and self.on_sure:
+            if e["decision"] == "auto" and e.get("file") and self.on_sure and \
+                    cm.confidence(e.get("diff"), e.get("margin") or 0, e.get("length", 0) > 15) >= 90:
                 try:
                     self.on_sure(e["file"])
                 except Exception:
@@ -1379,11 +1431,6 @@ class LiveSession:
             if c is None:
                 raise RuntimeError(f"{file} isn't among the STL files.")
             e.update(decision="confirmed", file=c.file, case=c.case, shade=c.shade, status="ok")
-            if self.on_sure:
-                try:
-                    self.on_sure(c.file)
-                except Exception:
-                    pass
             self.log(f"Live: crown {e['id']} confirmed by hand as {c.case} ({c.file})")
             self._settle()
             self._set_status()

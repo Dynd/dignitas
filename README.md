@@ -60,7 +60,7 @@ The program always starts in photo mode. Your choices (look, folders, camera, op
 
 **Advanced**
 
-- **Remove confirmed files from the list** (off by default): a confirmed file isn't offered again this session.
+- **Remove confirmed files from the list** (live mode, on by default): a crown's file leaves the list once two new crowns have turned out to be other crowns; a crown put back to re-check is still recognised (and restarts the count). Changing the dates doesn't undo it, and the second look never brings a removed file back. Never used in training mode.
 - **Include crown anatomy** (on by default): groundwork for comparing cusps, fissures and the cavity; no effect until the camera shows surface detail.
 - **Appearance:** dark (default), light, or patriot (flag stripes, a flag and an eagle, and an air horn on every button press and every crown identified; inches only while it's on). Patriot mode is switched on automatically on July 4th. Its **Air horn** switch turns the horn back on with one click; turning it off takes three confirmations, and the last Confirm button only becomes available after a 10-second countdown.
 - **Units:** metric (mm) or imperial (in), for every length shown and entered.
@@ -92,7 +92,9 @@ The right side shows **How sure the program is** for each kind of crown and each
 
 If the right case's STL files aren't in the chosen dates, the program looks the case up by name in the STL folders (outside the dates too), uses those files from then on and says so; if there is no file at all, it says that.
 
-Each answer saves the camera picture (named after the right case, e.g. `1929662 (2).jpg`), the empty surface, the right case's STL files (and the file of the case it was mistaken for) and a line in `samples.csv`: what the program said, the right case, whether the right case was in the dates, its rank among the suggestions, the five closest cases, the outline difference and lead, the size and the number of files in the dates. to the session's own folder in the **Training folder output**, e.g. "Crown Matcher training 2026-12-23 1432" (date and time of its first answer; a folder is only made once something is saved). Send that folder to have the program's rules improved. The program itself keeps no database: everything it knows is in its rules, and the training folder is only material to improve them.
+Each answer saves a crop around the crown at the camera's full resolution (the crown plus 12 mm, no extra compression; named after the right case, e.g. `1929662 (2).jpg`), each learned empty surface once (`empty surface 1.jpg`, ...), the right case's STL files (and the file of the case it was mistaken for) and a line in `samples.csv`: what the program said, the right case, whether the right case was in the dates, its rank, the 10 closest files, the outline difference and lead, the size, the number of files in the dates, which side was photographed and where the crop sits in the full picture.
+
+**Both sides** (on by default): after each answer the screen asks to turn the crown over; once the program has looked at it afresh, that side is saved with the same answer (`... other side.jpg`), with the program's own first answer for it. **Side shots** (on by default): about 1 in 5 crowns, it also asks to lay the crown on its side (`... side.jpg`). Skip (Esc), or taking the crown away, leaves the extra picture out. Training mode never removes files from the list.
 
 The right side also shows a Recent crowns list and the size of this session's training folder, with a warning when it gets close to the 500 MB that can be uploaded at once.
 
@@ -110,6 +112,18 @@ A case can have several crowns, one STL file each, e.g. `A1 1 1929662.stl` and `
 ## One matching logic
 
 Photo mode, live mode and training mode find the crowns differently (a board photo with four markers, or a camera over an empty surface), but from the crown outlines onwards they use exactly the same functions in `crown_matcher.py`: the size model (how much larger a crown looks the higher its outline sits above the surface), fitting the size to the crowns, comparing outlines with every resting position of every STL file, and the judge that decides (one-to-one assignment, confidence as the lead, limits for bridges and front teeth, 'no file'). A crown judged alone needs a clearer lead than one judged on a full board, by one rule for all modes. Improvements to matching therefore always reach every mode.
+
+## Finer outline comparison
+
+Live and training mode compare outlines at 0.05 mm: the camera sees about 16 pixels per mm, crowns are measured at 20 pixels per mm and the STL outlines are drawn at the same resolution. Photo mode compares at 0.1 mm, because a phone photo of a whole board holds no finer detail. Each STL file is drawn at both resolutions when it's prepared (once; the result is remembered), so either mode can use it straight away. Below about 0.05 mm there is nothing more to gain: a zirconia crown's edge is slightly translucent and the crown itself differs from its STL by a few hundredths of a millimetre after milling and sintering.
+
+## Shade matching (experimental)
+
+When switched on (Advanced → Experimental), a crown's colour helps break ties between look-alikes. Each shade's colour is learned live from the crowns matched with 90 % confidence or more in the current session (live, training) or on the current board (photo), relative to the marker's white border. A shade only counts once two sure crowns of it have been seen, and nothing is kept between sessions - so a different camera, lamp or location simply builds its own baseline and nothing goes stale. Works best with soft, diffuse light; overexposed (pure white) crowns carry no colour.
+
+## Guide lines
+
+In live and training mode, thin black lines divide the camera picture into thirds, as on a professional camera. Place crowns in the middle square: there the lens distorts least and the perspective effect (higher crowns looking larger) is smallest. Switch them off under Advanced → Guide lines.
 
 ## Selecting crowns in photo mode
 

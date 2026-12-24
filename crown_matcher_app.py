@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.6.0"  # the interface checks it carries the same number
+VERSION = "2.9.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -88,15 +88,16 @@ STOP_KEY = secrets.token_urlsafe(16)  # lets a newer copy of the program close t
 DISPLAY_MAX = 2200                 # longest side of the image sent to the viewer
 
 DEFAULT_STL_DIR = "Z:\\Core Files Alpha\\Milled Cases"
-SETTINGS_VERSION = 4
+SETTINGS_VERSION = 5
 
 DEFAULTS = {
     "photo": "", "stl_dirs": [DEFAULT_STL_DIR], "reports_dir": "",
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
-    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": False, "anatomy": True,
-    "skip_holidays": True, "age_counts": {}, "files_per_day": 0.0,
+    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": True, "anatomy": True,
+    "train_both_sides": True, "train_side_shots": True,
+    "skip_holidays": True, "age_counts": {}, "files_per_day": 0.0, "guide_lines": True,
     "train_dir": str(Path.home() / "Documents" / "Crown Matcher training"),
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
@@ -130,6 +131,8 @@ def load_settings():
         # the experimental options are reset, so this version's defaults apply once
         if _norm_path(saved.get("stl_dir")) in OLD_STL_DEFAULTS:
             saved.pop("stl_dir", None)
+        if (saved.get("v") or 0) < 5:
+            saved.pop("live_eliminate", None)  # now on by default (files leave only after two new crowns)
         if (saved.get("v") or 0) < 4:
             saved.pop("auto_zoom", None)  # "Zoom to the selection" is off unless chosen again
     if "stl_dirs" not in saved and saved.get("stl_dir"):  # one folder (before 1.6) -> a list
@@ -519,10 +522,6 @@ class Prep:
         gone = lambda: self.key != key
         try:
             d, d_to = (date.fromisoformat(x) for x in days.split(".."))
-            workdays = sum(1 for k in range((d_to - d).days + 1) if (d + timedelta(days=k)).weekday() < 5)
-            if workdays > 3:  # an average day has up to ~200 STL files
-                self._say(key, warning=f"These dates span {workdays} workdays (perhaps {workdays * 100}-{workdays * 200} STL files); "
-                                       "getting them ready will take longer than usual.")
             files = []
             for folder in stl_dirs:
                 if not Path(folder).is_dir():
@@ -574,6 +573,23 @@ class Prep:
 PREP = Prep()
 EXTRA = Prep()  # the few workdays before the chosen dates (second look), prepared after PREP
 EXTRA.extra = True
+
+
+def photo_date(text):
+    """The day a photo was taken: from its EXIF date (phones write it), else the file's date."""
+    try:
+        path = resolve_photo(text)
+    except RuntimeError:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(256 * 1024)
+        m = re.search(rb"(20\d\d):([01]\d):([0-3]\d) [0-2]\d:[0-5]\d:[0-5]\d", head)
+        if m:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return datetime.fromtimestamp(Path(path).stat().st_mtime).date()
+    except (OSError, ValueError):
+        return None
 
 
 def dates_estimate(d_from, d_to):
@@ -641,9 +657,10 @@ def learn_age(name):
     save_settings({"age_counts": {k: round(v, 3) for k, v in counts.items()}})
 
 
-def learned_ages(counts, need=25, share=0.92):
+def learned_ages(counts, need=4, share=0.92):
     """The workdays back (from-to) that hold ~92 % of the surely matched crowns' files; the
-    default (1, 2) until 25 crowns have been seen. Never fewer than 2 or more than 6 workdays."""
+    default (1, 2) until 4 very sure matches have been seen. Never fewer than 2 or more than 6
+    workdays. (4 rather than 2: two crowns from an unusual day mustn't steer it.)"""
     total = sum(counts.values()) if counts else 0
     if total < need:
         return (1, 2)
@@ -755,7 +772,8 @@ class LiveControl:
                 sess.px_per_mm = float(cfg["live_px_per_mm"])
             if cfg.get("live_c0"):
                 sess.scale_corr = float(cfg["live_c0"])  # what this station learned last time
-            sess.eliminate = bool(cfg.get("live_eliminate", False))
+            sess.eliminate = bool(cfg.get("live_eliminate", True)) and not TRAIN.get("active")  # training: every file stays
+            sess.use_shade = bool(cfg.get("use_shade", False))  # experimental: live shade baseline
             sess.set_limits(*thresholds(cfg["sensitivity"]))
             self.sess = sess
         dirs = stl_folders(cfg)
@@ -907,8 +925,17 @@ def train_root():
 
 
 def train_start():
-    """Training mode was opened: a new session, so the next answer starts a new folder."""
-    TRAIN["folder"] = None
+    """Training mode was opened: a new session, so the next answer starts a new folder. While
+    training, every file stays in the list (the answers must not depend on earlier crowns)."""
+    TRAIN["folder"], TRAIN["active"] = None, True
+    if LIVE.sess is not None:
+        LIVE.sess.eliminate = False
+
+
+def train_stop():
+    TRAIN["active"] = False
+    if LIVE.sess is not None:
+        LIVE.sess.eliminate = bool(load_settings().get("live_eliminate", True))
 
 
 def train_folder(create=False):
@@ -1016,6 +1043,31 @@ def find_case_files(folders, case, limit=12):
     return [f for f in found if (m := cm.parse_filename(f.name)) and m[1] == case]
 
 
+def save_crown_crop(root, name, frame, e, sess, margin_mm=12.0):
+    """Save the crown at the camera's full resolution, cropped to the crown plus 12 mm around it
+    (about a tenth of a whole picture, no extra compression), and - once per learned empty surface -
+    the whole empty surface, so the crop can be put back in its place. Returns (crop box, empty
+    surface file)."""
+    H, W = frame.shape[:2]
+    cnt = e.get("contour")
+    if cnt is not None and len(cnt):
+        x, y, w, h = cv2.boundingRect(np.asarray(cnt, dtype=np.int32))
+    else:
+        x, y, w, h = W // 3, H // 3, W // 3, H // 3
+    m = int(margin_mm * max(sess.px_per_mm, 1.0))
+    x0, y0, x1, y1 = max(0, x - m), max(0, y - m), min(W, x + w + m), min(H, y + h + m)
+    cm.imwrite(root / "pictures" / name, frame[y0:y1, x0:x1], 92)
+    empty = f"empty surface {getattr(sess, 'bg_version', 1)}.jpg"
+    if sess.bg_lab is not None and not (root / "pictures" / empty).exists():
+        cm.imwrite(root / "pictures" / empty, cv2.cvtColor(sess.bg_lab, cv2.COLOR_LAB2BGR), 92)
+    return (x0, y0, x1 - x0, y1 - y0, W, H), empty
+
+
+def top10(e):
+    """The program's ten closest files for this look, with their outline differences."""
+    return "; ".join(f"{c.case} {v:.3f}" for c, v in (e.get("_ranked") or [])[:10])
+
+
 def train_answer(body):
     """Training mode: the person says whether the program's case is right (or types the right
     one). The camera picture, the right case's STL files and a line in samples.csv go to the
@@ -1044,9 +1096,7 @@ def train_answer(body):
     (root / "stl").mkdir(parents=True, exist_ok=True)
     n = 1 + sum(1 for p in (root / "pictures").glob(f"{truth} (*).jpg"))
     name = f"{truth} ({n}).jpg"
-    cm.imwrite(root / "pictures" / name, frame, 88)
-    if sess.bg_lab is not None and not (root / "pictures" / "empty surface.jpg").exists():
-        cm.imwrite(root / "pictures" / "empty surface.jpg", cv2.cvtColor(sess.bg_lab, cv2.COLOR_LAB2BGR), 92)
+    crop, empty = save_crown_crop(root, name, frame, e, sess)
     copied, outside = [], []
     paths = getattr(LIVE, "paths", {})
     in_dates = truth == "nofile" or any(c.case == truth for c in sess.pool_all)
@@ -1085,7 +1135,8 @@ def train_answer(body):
         if new:
             w.writerow(["time", "picture", "program said", "right case", "program right", "program's file",
                         "outline difference", "lead", "crown length mm", "pixels per mm", "size base", "kind",
-                        "right case in the dates", "rank of right case", "closest 5", "files in the dates", "position", "dates"])
+                        "right case in the dates", "rank of right case", "closest 5", "files in the dates", "position", "dates",
+                        "view", "crop x", "crop y", "crop w", "crop h", "frame w", "frame h", "empty surface", "closest 10"])
         per_case = {}
         for c in sess.pool_all:
             per_case.setdefault(c.case, []).append(c.file)
@@ -1094,7 +1145,7 @@ def train_answer(body):
                     crown_category(e, truth if in_dates else "nofile", per_case), "yes" if in_dates else ("no - found outside the dates" if outside else "no - no STL file found"),
                     rank, top, len(sess.pool_all),
                     crown_position(e, [paths[c.file] for c in sess.pool_all if c.case == truth and c.file in paths]) if truth != "nofile" else "",
-                    date_kind()])
+                    date_kind(), "first side", *crop, empty, top10(e)])
     if correct and said_file:
         learn_age(said_file)
     try:
@@ -1118,7 +1169,42 @@ def train_answer(body):
     JOB.say(line=f"Training: {name} saved - program said {said or 'no file'}, " + ("right" if correct else f"right case {truth}")
                  + (f"; copied {', '.join(copied)}" if copied else "") + note)
     total = sum(1 for _ in open(csv_path, encoding="utf-8")) - 1
-    return dict({"saved": name, "folder": str(root), "count": total, "copied": copied, "case": truth, "note": note.strip()}, **train_size())
+    TRAIN["last"] = {"entry": e["id"], "truth": truth, "name": name}  # for the other side / side shot of this crown
+    return dict({"saved": name, "folder": str(root), "count": total, "copied": copied, "case": truth, "note": note.strip(),
+                 "looks": e.get("looks", 0)}, **train_size())
+
+
+def train_extra(body):
+    """Training mode, optional: the same crown turned over ("other side") or laid on its side
+    ("on its side"), saved with the answer just given. The program's own first answer for this
+    view is recorded too - that's what shows how well it does on each side."""
+    sess, last = LIVE.sess, TRAIN.get("last")
+    if sess is None or not sess.running or not last:
+        raise RuntimeError("Answer for the crown first.")
+    view = "on its side" if body.get("view") == "side" else "other side"
+    with sess.lock:
+        e = next((x for x in sess.entries if x["id"] == last["entry"]), None)
+        if e is None or e not in sess.tracks:
+            raise RuntimeError("That crown isn't under the camera any more.")
+        frame = e.get("_frame") if e.get("_frame") is not None else sess.frame
+        ranked = list(e.get("_ranked") or [])
+    truth, root = last["truth"], train_folder(create=True)
+    stem = last["name"][:-4]
+    name = f"{stem} {'side' if view == 'on its side' else 'other side'}.jpg"
+    crop, empty = save_crown_crop(root, name, frame, e, sess)
+    said = ranked[0][0].case if ranked else ""
+    rank = next((k + 1 for k, (c, _) in enumerate(ranked) if c.case == truth), "")
+    lead = (min([v for c, v in ranked if c.case != said] or [ranked[0][1]]) - ranked[0][1]) if ranked else ""
+    csv_path = root / "samples.csv"
+    with open(csv_path, "a", newline="", encoding="utf-8") as fh:
+        csv.writer(fh).writerow([datetime.now().strftime("%H:%M:%S"), name, said or "no file", truth,
+                                 "yes" if said == truth else "no", ranked[0][0].file if ranked else "",
+                                 round(ranked[0][1], 3) if ranked else "", round(lead, 3) if ranked else "", e.get("length", ""),
+                                 round(sess.px_per_mm, 2), round(sess.scale_corr, 3), "", "", rank,
+                                 "; ".join(f"{c.case} {v:.3f}" for c, v in ranked[:5]), len(sess.pool_all), "", date_kind(),
+                                 view, *crop, empty, top10(e)])
+    JOB.say(line=f"Training: {name} saved ({view}; program's first answer for this view: {said or 'no file'})")
+    return dict({"saved": name, "said": said}, **train_size())
 
 
 class CameraForPhoto:
@@ -1336,6 +1422,14 @@ def _run(job, cfg):
     scale = min(1.0, DISPLAY_MAX / max(rect.shape[:2]))
     disp = cv2.resize(rect, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else rect
     jpg = cv2.imencode(".jpg", disp, [cv2.IMWRITE_JPEG_QUALITY, 86])[1].tobytes()
+    fdate = lambda f: (lambda d: d.strftime("%b %d") if d else "")(PREP.mtimes.get(f) or EXTRA.mtimes.get(f))
+    for r in rows:  # the date each file was saved (shown instead of the shade)
+        r["file_date"] = fdate(r.get("file") or "")
+        for a in r.get("alts") or []:
+            a["file_date"] = fdate(a.get("file") or "")
+    if info.get("dates_suspect"):
+        ds = info["dates_suspect"]
+        job.say(line=f"These crowns don't fit the chosen dates well ({ds['nofile']}% without a file, size off by {ds['size']}%): nothing was accepted automatically")
     crowns = []
     for d, r in zip(dets, rows):
         poly = cv2.approxPolyDP(d.contour, 1.5, True).reshape(-1, 2) * scale
@@ -1343,20 +1437,21 @@ def _run(job, cfg):
         crowns.append(dict(r, poly=np.round(poly, 1).tolist(), bbox=[x * scale, y * scale, w * scale, h * scale],
                            area_mm2=round(d.shape.area, 1), looks_like=looks.get(d.idx, ""), decision=None))
     with job.lock:
-        dim = cv2.GaussianBlur(disp, (0, 0), max(2.0, disp.shape[1] / 700)) * 0.42
+        dim = cv2.GaussianBlur(disp, (0, 0), max(1.2, disp.shape[1] / 1400)) * 0.68  # gentler spotlight
         jpg_dim = cv2.imencode(".jpg", dim.astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
         job.ctx = dict(rect=rect, dets=dets, rows=rows, lib=lib, run_dir=run_dir, jpg=jpg, jpg_dim=jpg_dim, limits=(ok_diff, ok_margin))
         job.result = dict(mode="shape", crowns=crowns, image={"w": disp.shape[1], "h": disp.shape[0]},
                           run_dir=str(run_dir), photo=str(photo), candidates=len(lib), cases=cases, span=span,
                           files_without_crown=info["files_without_crown"], scale=info["scale"],
                           case_files={c: fs for c, fs in case_files(lib).items() if len(fs) > 1},
+                          dates_suspect=info.get("dates_suspect"),
                           range_note=range_note(d_from, d_to),
                           textured=info.get("textured"), thresholds={"diff": ok_diff, "margin": ok_margin},
                           display_ppm=round(cm.PPM * scale, 3))
         job.version += 1
     SESSION_CONFIRMED.update(r["file"] for r in rows if r["status"] == "OK" and r.get("file"))
     for r in rows:
-        if r["status"] == "OK" and r.get("file"):
+        if r["status"] == "OK" and r.get("file") and (r.get("conf") or 0) >= 90:  # very sure matches only
             learn_age(r["file"])
         if r.get("earlier"):
             job.say(line=f"  crown #{r['det']}: {r['case']} ({r['file']}) found in a file from before the chosen dates")
@@ -1389,7 +1484,6 @@ def apply_decision(det, cand):
         JOB.say(line=f"Photo mode: crown #{det} " + ("marked as no match" if cand is None else f"confirmed as {upd['case']} ({upd['file']})"))
         if cand is not None and upd.get("file"):
             SESSION_CONFIRMED.add(upd["file"])
-            learn_age(upd["file"])
         return crown
     raise RuntimeError(f"Crown {det} is not in the results.")
 
@@ -1483,7 +1577,7 @@ class Handler(BaseHTTPRequestHandler):
                 ages = cm.SMART_AGES
                 return self._send(200, dict(saved, mode="static", theme=saved.get("theme") if saved.get("theme") in ("dark", "light") else "dark",
                                             day_from=str(d0), day_to=str(d1), smart_ages=list(ages),
-                                            smart_learned=sum((saved.get("age_counts") or {}).values()) >= 25,
+                                            smart_learned=sum((saved.get("age_counts") or {}).values()) >= 4,
                                             today=str(date.today()), version=VERSION))
             if u.path == "/api/job":
                 since = int(q.get("since", 0))
@@ -1508,6 +1602,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, LIVE.sess.state())
             if u.path == "/api/camera/status":
                 return self._send(200, CAM.status())
+            if u.path == "/api/photo/info":  # Smart in photo mode goes by the day the photo was taken
+                d = photo_date(q.get("path", ""))
+                if d is None:
+                    return self._send(200, {})
+                a, b = cm.default_range(d)
+                return self._send(200, {"date": str(d), "smart_from": str(a), "smart_to": str(b)})
             if u.path == "/api/dates/estimate":
                 return self._send(200, dates_estimate(q.get("from", ""), q.get("to", "")))
             if u.path == "/api/pucks":
@@ -1658,6 +1758,11 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/train/start":
                 train_start()
                 return self._send(200, {"ok": True})
+            if u.path == "/api/train/stop":
+                train_stop()
+                return self._send(200, {"ok": True})
+            if u.path == "/api/train/extra":
+                return self._send(200, train_extra(body))
             if u.path == "/api/train/answer":
                 return self._send(200, train_answer(body))
             if u.path == "/api/live/undo":

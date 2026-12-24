@@ -2,6 +2,40 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.9.0
+- Training mode saves a crop around each crown at the camera's full resolution (the crown plus 12 mm around it, no extra compression) instead of the whole picture, plus each learned empty surface once, so the crop can be put back in place. A picture is roughly a twentieth of the size, so one 500 MB upload holds far more crowns.
+- Training mode, optional 'Both sides' (on): after each answer, turn the crown over; the other side is saved with the same answer, together with the program's own first answer for that side. 'Side shots' (on): now and then (1 in 5) it also asks to lay the crown on its side. Skip (Esc) leaves out the extra picture; taking the crown away does too.
+- Training mode records the program's 10 closest files for every picture, which side it was, and where the crop sits in the full picture.
+- Remove confirmed files from the list is now on by default, with a delay: a crown's file only leaves the list once two new crowns have turned out to be other crowns. A crown put back to re-check is still recognised, and putting it back starts the count again. It stays in force when the dates change (Smart or Manual) and the second look never brings a removed file back. Training mode never removes files, so its answers don't depend on earlier crowns.
+
+## 2.8.0
+- Live and training mode compare outlines at 0.05 mm (was 0.1 mm): crowns are measured and the STL outlines drawn at that resolution, using the detail the camera already captures. On all training data together: 226 of 333 crowns right first instead of 223, 94 matched automatically instead of 91, no crown confirmed wrongly either way. It adds about a tenth of a second per crown.
+- Photo mode stays at 0.1 mm: a phone photo of the whole board holds no finer detail, and in the test 0.05 mm gained nothing there. Each STL file is now drawn at both resolutions when it's prepared, so photo mode works exactly as before.
+- After updating, every STL file is prepared once more (about 0.9 s per file instead of 0.55 s, once - it's remembered after that).
+
+## 2.7.1
+- Live and training mode: guide lines over the camera picture - thin black lines dividing it into thirds, as on a professional camera - to place crowns in the middle square, where the picture is most accurate. 'Guide lines' under Advanced (on by default).
+- The reference piece option has been removed again (it can't be milled on the crown mills, and it would only have helped the first few crowns of a session).
+- Fixed: 'Crowns touching' could show for a bridge without a file; it now only shows for a narrow contact between two crowns, not for a bridge's connector.
+
+## 2.7.0
+- Finer outline comparison: outlines are now compared at 0.1 mm instead of 0.2 mm, in every mode. On the board photo 69 crowns were matched automatically instead of 57 (the known crowns still right); on the second training set 38 instead of 33; no crown confirmed wrongly anywhere. It costs about a second per board photo and nothing noticeable in live mode, so there's no option to switch it off.
+- Shade matching (experimental, off by default), now for every mode and rebuilt around a live baseline: each shade's colour is learned from the crowns matched with 90 % confidence or more in this session or on this board, relative to the marker's white, and only used as a tie-breaker once two sure crowns of a shade have been seen. Nothing is kept between sessions, so a different camera, lamp or location simply builds its own baseline. With diffuse light, yellowness told A2 and A3 clearly apart; the overall effect is still small and mixed, so it stays off by default.
+- Reference piece (Advanced, off by default): a small lopsided tablet (24 x 14 x 4 mm) whose STL is saved with Print markers, to mill once per station. When the option is on, live and training mode match nothing until Calibrate has found the piece on the mat, then use its exact size (it can be left lying there); in photo mode the piece must be on the board. In tests the size was recovered to within 0.1 %.
+
+## 2.6.1
+- Photo mode: Smart now picks the dates for the day the photo was taken (from the photo's own date), not for today - a photo from 17 Dec gets 15-16 Dec. Live and training mode keep going by today.
+- Photo mode: when the crowns clearly don't fit the chosen dates (more than 1 in 5 without a file, or the size bent by more than 6 %), nothing is accepted automatically and the notice says so, with the dates Smart picks for the photo. On the board photo matched against the wrong days, 28 crowns had been accepted wrongly; now none.
+- Confidence: crowns show how likely their match is right, in %, worked out from all training answers so far (instead of the outline difference). The crown list shows only the case and its confidence; the crown details show the case, the file, the day it was saved and the confidence, plus the two next most likely cases.
+- No more confirming by hand: the Confirm button in live mode and the Confirm / Use / Accept suggestion / No match buttons and their shortcut keys in photo mode are gone.
+- Photo mode notice: shorter - 'Missing crowns' with the files under 'Show the files', and cases missing a crown under 'Show the files'. Clicking Matched / To review / No match at the top spotlights those crowns; clicking again shows all.
+- Smart learning starts after 4 very sure automatic matches (90 % confidence or more) instead of 25 crowns.
+- 'Remove confirmed files from the list' is a live-mode option only; shorter descriptions for it and for 'Skip holidays'.
+- Equal-width buttons: Smart / Manual span the dates, Units and Scale span the column, the three looks share the column. The note about wider dates sits under Smart / Manual and reads 'With this date selection accuracy drops to X% compared to Y%'.
+- The audit folder's Browse is the folder icon; 'Scale corrected by' is no longer shown; the spotlight is gentler; the picture check pulses green when everything is Good.
+- Fixed: a newly chosen photo now starts fitted and centred and can be dragged before matching.
+- Training pictures stay at full quality (no extra compression), so fine surface detail is kept.
+
 ## 2.6.0
 - Smart dates: the 'Usual dates' button is replaced by Smart (on by default) and Manual. Smart picks the dates by itself: yesterday's workday and the one before, adjusted over time to how old the files of the surely matched crowns usually are (after 25 crowns, never fewer than 2 or more than 6 workdays). Changing the dates by hand switches to Manual; pressing Smart goes back. Learning only counts the crowns' file dates - nothing extra is searched or read.
 - Second look: a crown without a clear match in the chosen dates is also compared with the files of the 3 workdays before (no further). Those files are prepared in the background after the chosen dates, so nothing waits for them; a file from there is only taken if it fits clearly better, and the chosen dates stay as they were. In tests, crowns whose files were moved to the earlier days were found again (and marked as found by the second look); look-alikes stay to be checked.
