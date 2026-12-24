@@ -2,6 +2,18 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.9.2
+- Training mode: for a case with several crowns the instruction now reads 'This case has 3 crowns, put one crown at a time on the screen.'
+
+## 2.9.1
+- Fixed: 'argument 1: OverflowError: int too long to convert' in training mode. A crown found by the second look (from the days before the dates), or a typed case outside the dates, started a look-up of its STL files by name, and that Windows file search was handed 64-bit numbers it couldn't take. The search is fixed, falls back to a plain search if Windows refuses, and crowns from the second look no longer need a look-up at all.
+- Training mode: the next step shows the moment you answer (saving, copying the STL files and writing samples.csv carry on in the background). One message at a time: 'Saved - now turn this crown over', then 'Done - take it away and place the next crown' once the other side is saved. CORRECT and INCORRECT only show when they can be used. The Row line is gone.
+- Training mode: the other side (or side shot) is saved once the crown has been moved and looked at again - also when it was put down somewhere else or looks much the same - so the prompt no longer sticks. Taking the crown away instead cancels the extra picture. Side shots now come every 4th crown instead of at random.
+- Training mode: cases with several crowns show 'This case has 3 crowns (1 of 3 seen): answer for each crown on its own, one at a time', and with more than one crown on the mat it asks to take the others away.
+- Training mode: the empty surface is saved again only after 10 minutes or a new Calibrate (the last batch had 17 whole pictures of it).
+- Live and training mode: the guide is now a box in the middle of the camera picture ('Guide box' under Advanced) - place crowns inside it. The training folder's Browse is the folder icon.
+- From the 24 Dec batch (174 files in the dates): 26 of 28 crowns right first, and 23 of 24 right on their other side.
+
 ## 2.9.0
 - Training mode saves a crop around each crown at the camera's full resolution (the crown plus 12 mm around it, no extra compression) instead of the whole picture, plus each learned empty surface once, so the crop can be put back in place. A picture is roughly a twentieth of the size, so one 500 MB upload holds far more crowns.
 - Training mode, optional 'Both sides' (on): after each answer, turn the crown over; the other side is saved with the same answer, together with the program's own first answer for that side. 'Side shots' (on): now and then (1 in 5) it also asks to lay the crown on its side. Skip (Esc) leaves out the extra picture; taking the crown away does too.

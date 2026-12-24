@@ -94,7 +94,7 @@ If the right case's STL files aren't in the chosen dates, the program looks the 
 
 Each answer saves a crop around the crown at the camera's full resolution (the crown plus 12 mm, no extra compression; named after the right case, e.g. `1929662 (2).jpg`), each learned empty surface once (`empty surface 1.jpg`, ...), the right case's STL files (and the file of the case it was mistaken for) and a line in `samples.csv`: what the program said, the right case, whether the right case was in the dates, its rank, the 10 closest files, the outline difference and lead, the size, the number of files in the dates, which side was photographed and where the crop sits in the full picture.
 
-**Both sides** (on by default): after each answer the screen asks to turn the crown over; once the program has looked at it afresh, that side is saved with the same answer (`... other side.jpg`), with the program's own first answer for it. **Side shots** (on by default): about 1 in 5 crowns, it also asks to lay the crown on its side (`... side.jpg`). Skip (Esc), or taking the crown away, leaves the extra picture out. Training mode never removes files from the list.
+**Both sides** (on by default): the moment you answer, the screen says "Saved - now turn this crown over"; once the crown has been moved and looked at again, that side is saved with the same answer (`... other side.jpg`), with the program's own first answer for it, and the screen says "Done - take it away and place the next crown". **Side shots** (on by default): every 4th crown it also asks to lay the crown on its side (`... side.jpg`). Skip (Esc), or taking the crown away, leaves the extra picture out. Cases with several crowns: put one crown at a time on the screen. Training mode never removes files from the list.
 
 The right side also shows a Recent crowns list and the size of this session's training folder, with a warning when it gets close to the 500 MB that can be uploaded at once.
 
@@ -121,9 +121,9 @@ Live and training mode compare outlines at 0.05 mm: the camera sees about 16 pix
 
 When switched on (Advanced → Experimental), a crown's colour helps break ties between look-alikes. Each shade's colour is learned live from the crowns matched with 90 % confidence or more in the current session (live, training) or on the current board (photo), relative to the marker's white border. A shade only counts once two sure crowns of it have been seen, and nothing is kept between sessions - so a different camera, lamp or location simply builds its own baseline and nothing goes stale. Works best with soft, diffuse light; overexposed (pure white) crowns carry no colour.
 
-## Guide lines
+## Guide box
 
-In live and training mode, thin black lines divide the camera picture into thirds, as on a professional camera. Place crowns in the middle square: there the lens distorts least and the perspective effect (higher crowns looking larger) is smallest. Switch them off under Advanced → Guide lines.
+In live and training mode a thin black box marks the middle of the camera picture (the middle ninth). Place crowns inside it: there the lens distorts least and the perspective effect (higher crowns looking larger) is smallest. Switch it off under Advanced → Guide box.
 
 ## Selecting crowns in photo mode
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.9.0"  # the interface checks it carries the same number
+VERSION = "2.9.2"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -807,6 +807,7 @@ class LiveControl:
                 want = (tuple(str(x) for x in dirs), range_key(e0, e1))
                 for _ in range(1200):  # wait (in this background thread) for the second-look days
                     if EXTRA.key == want and EXTRA.state == "ready" and EXTRA.lib is not None:
+                        self.paths.update({Path(p).name: Path(p) for p in (EXTRA.files or [])})  # their files can be copied for training too
                         sess.extra_pool = [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks), list(c.heights))
                                            for c in EXTRA.lib]
                         JOB.say(line=f"Second look ready: {len(sess.extra_pool)} files from the {cm.EXTRA_WORKDAYS} workdays before the dates")
@@ -927,7 +928,7 @@ def train_root():
 def train_start():
     """Training mode was opened: a new session, so the next answer starts a new folder. While
     training, every file stays in the list (the answers must not depend on earlier crowns)."""
-    TRAIN["folder"], TRAIN["active"] = None, True
+    TRAIN["folder"], TRAIN["active"], TRAIN["count"] = None, True, 0
     if LIVE.sess is not None:
         LIVE.sess.eliminate = False
 
@@ -1024,10 +1025,15 @@ def find_case_files(folders, case, limit=12):
                                 ("sh", wintypes.DWORD), ("sl", wintypes.DWORD), ("r0", wintypes.DWORD), ("r1", wintypes.DWORD),
                                 ("name", ctypes.c_wchar * 260), ("alt", ctypes.c_wchar * 14)]
                 k32 = ctypes.windll.kernel32
+                k32.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(WFD)]
                 k32.FindFirstFileW.restype = wintypes.HANDLE
+                k32.FindNextFileW.argtypes = [wintypes.HANDLE, ctypes.POINTER(WFD)]
+                k32.FindNextFileW.restype = wintypes.BOOL
+                k32.FindClose.argtypes = [wintypes.HANDLE]
+                k32.FindClose.restype = wintypes.BOOL
                 wfd = WFD()
                 h = k32.FindFirstFileW(str(Path(folder) / f"*{case}*.stl"), ctypes.byref(wfd))
-                if h in (None, wintypes.HANDLE(-1).value):
+                if h is None or h == ctypes.c_void_p(-1).value:  # nothing found
                     continue
                 try:
                     while True:
@@ -1038,9 +1044,34 @@ def find_case_files(folders, case, limit=12):
                     k32.FindClose(h)
             else:
                 found += sorted(Path(folder).glob(f"*{case}*.stl"))[:limit]
-        except OSError:
-            continue
+        except Exception:  # never let a lookup stop training: fall back to a plain search
+            try:
+                found += sorted(Path(folder).glob(f"*{case}*.stl"))[:limit]
+            except OSError:
+                continue
     return [f for f in found if (m := cm.parse_filename(f.name)) and m[1] == case]
+
+
+TRAIN_LOCK = threading.Lock()
+SAMPLE_HEADER = ["time", "picture", "program said", "right case", "program right", "program's file",
+                 "outline difference", "lead", "crown length mm", "pixels per mm", "size base", "kind",
+                 "right case in the dates", "rank of right case", "closest 5", "files in the dates", "position", "dates",
+                 "view", "crop x", "crop y", "crop w", "crop h", "frame w", "frame h", "empty surface", "closest 10"]
+
+
+def write_sample(root, row):
+    csv_path = root / "samples.csv"
+    if csv_path.exists():
+        try:
+            open(csv_path, "a").close()
+        except PermissionError:  # open in Excel: keep going in a second file
+            csv_path = root / "samples (while samples.csv was open).csv"
+    new = not csv_path.exists() or csv_path.stat().st_size == 0
+    with open(csv_path, "a", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(SAMPLE_HEADER)
+        w.writerow(row)
 
 
 def save_crown_crop(root, name, frame, e, sess, margin_mm=12.0):
@@ -1057,9 +1088,15 @@ def save_crown_crop(root, name, frame, e, sess, margin_mm=12.0):
     m = int(margin_mm * max(sess.px_per_mm, 1.0))
     x0, y0, x1, y1 = max(0, x - m), max(0, y - m), min(W, x + w + m), min(H, y + h + m)
     cm.imwrite(root / "pictures" / name, frame[y0:y1, x0:x1], 92)
+    # the empty surface: saved again only after a while or after a new Calibrate (it's relearned
+    # often while nothing lies on the mat, and one whole picture per crown would fill the folder)
+    last = TRAIN.get("empty")
+    if last and last["folder"] == str(root) and time.time() - last["t"] < 600 and abs(last["ppm"] - sess.px_per_mm) < 0.005 * sess.px_per_mm:
+        return (x0, y0, x1 - x0, y1 - y0, W, H), last["name"]
     empty = f"empty surface {getattr(sess, 'bg_version', 1)}.jpg"
     if sess.bg_lab is not None and not (root / "pictures" / empty).exists():
         cm.imwrite(root / "pictures" / empty, cv2.cvtColor(sess.bg_lab, cv2.COLOR_LAB2BGR), 92)
+    TRAIN["empty"] = {"folder": str(root), "t": time.time(), "ppm": sess.px_per_mm, "name": empty}
     return (x0, y0, x1 - x0, y1 - y0, W, H), empty
 
 
@@ -1100,6 +1137,8 @@ def train_answer(body):
     copied, outside = [], []
     paths = getattr(LIVE, "paths", {})
     in_dates = truth == "nofile" or any(c.case == truth for c in sess.pool_all)
+    earlier = not in_dates and any(c.case == truth for c in (sess.extra_pool or []))  # found by the second look
+    in_dates = in_dates or earlier
     if truth != "nofile" and not in_dates:
         # the right case's files aren't in the chosen dates: look for them by name, use them from
         # now on (so this crown can be recognised next time) and keep a copy for training
@@ -1116,36 +1155,35 @@ def train_answer(body):
             if sess.textured is not None:
                 cm.open_masks([c for c in sess.pool_all if c.case == truth], 1.5 if sess.textured else 0.0)
     wanted = {truth} | ({said} if said and not correct else set())  # the right case, and what it was mistaken for
+    snap = dict(e)  # what the program said for this look, frozen now
+    pool_now = list(sess.pool_all) + list(sess.extra_pool or [])
+    per_case = {}
     for c in sess.pool_all:
-        if c.case in wanted and c.file in paths and not (root / "stl" / c.file).exists():
-            with contextlib.suppress(OSError):
-                shutil.copy2(paths[c.file], root / "stl" / c.file)
-                copied.append(c.file)
+        per_case.setdefault(c.case, []).append(c.file)
+    in_dates_label = ("no - in the earlier days (second look)" if earlier else
+                      ("yes" if in_dates else ("no - found outside the dates" if outside else "no - no STL file found")))
+    row_head = [datetime.now().strftime("%H:%M:%S"), name, said or "no file", truth, "yes" if correct else "no", said_file,
+                e.get("diff", ""), e.get("margin", ""), e.get("length", ""), round(sess.px_per_mm, 2), round(sess.scale_corr, 3),
+                crown_category(e, truth if in_dates else "nofile", per_case), in_dates_label]
     top = "; ".join(f"{a['case']} {a['diff']}" for a in (e.get("alts") or [])[:5])
     rank = next((k + 1 for k, a in enumerate(e.get("alts") or []) if a["case"] == truth), "")
-    csv_path = root / "samples.csv"
-    if csv_path.exists():
-        try:
-            open(csv_path, "a").close()
-        except PermissionError:  # open in Excel: keep going in a second file
-            csv_path = root / "samples (while samples.csv was open).csv"
-    new = not csv_path.exists() or csv_path.stat().st_size == 0
-    with open(csv_path, "a", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
-        if new:
-            w.writerow(["time", "picture", "program said", "right case", "program right", "program's file",
-                        "outline difference", "lead", "crown length mm", "pixels per mm", "size base", "kind",
-                        "right case in the dates", "rank of right case", "closest 5", "files in the dates", "position", "dates",
-                        "view", "crop x", "crop y", "crop w", "crop h", "frame w", "frame h", "empty surface", "closest 10"])
-        per_case = {}
-        for c in sess.pool_all:
-            per_case.setdefault(c.case, []).append(c.file)
-        w.writerow([datetime.now().strftime("%H:%M:%S"), name, said or "no file", truth, "yes" if correct else "no", said_file,
-                    e.get("diff", ""), e.get("margin", ""), e.get("length", ""), round(sess.px_per_mm, 2), round(sess.scale_corr, 3),
-                    crown_category(e, truth if in_dates else "nofile", per_case), "yes" if in_dates else ("no - found outside the dates" if outside else "no - no STL file found"),
-                    rank, top, len(sess.pool_all),
-                    crown_position(e, [paths[c.file] for c in sess.pool_all if c.case == truth and c.file in paths]) if truth != "nofile" else "",
-                    date_kind(), "first side", *crop, empty, top10(e)])
+    n_files, dk = len(sess.pool_all), date_kind()
+
+    def slow_part():
+        """Copying the STL files (often from a network drive), working out how the crown lay and
+        writing samples.csv take a moment - done in the background so the next step shows at once."""
+        copied = []
+        for c in pool_now:
+            if c.case in wanted and c.file in paths and not (root / "stl" / c.file).exists():
+                with contextlib.suppress(OSError):
+                    shutil.copy2(paths[c.file], root / "stl" / c.file)
+                    copied.append(c.file)
+        position = crown_position(snap, [paths[c.file] for c in pool_now if c.case == truth and c.file in paths]) if truth != "nofile" else ""
+        with TRAIN_LOCK:
+            write_sample(root, row_head + [rank, top, n_files, position, dk, "first side", *crop, empty, top10(snap)])
+        if copied:
+            JOB.say(line=f"Training: copied {', '.join(copied)}")
+    threading.Thread(target=slow_part, daemon=True).start()
     if correct and said_file:
         learn_age(said_file)
     try:
@@ -1166,28 +1204,34 @@ def train_answer(body):
             e.update(case=truth if truth != "nofile" else "", file="", status="none", decision="corrected")
     note = "" if in_dates else (f" Its STL file{'s were' if len(outside) > 1 else ' was'} outside the chosen dates; now included."
                                 if outside else " No STL file for this case was found in the STL folders.")
-    JOB.say(line=f"Training: {name} saved - program said {said or 'no file'}, " + ("right" if correct else f"right case {truth}")
-                 + (f"; copied {', '.join(copied)}" if copied else "") + note)
-    total = sum(1 for _ in open(csv_path, encoding="utf-8")) - 1
+    JOB.say(line=f"Training: {name} saved - program said {said or 'no file'}, " + ("right" if correct else f"right case {truth}") + note)
+    TRAIN["count"] = TRAIN.get("count", 0) + 1
+    total = TRAIN["count"]
     TRAIN["last"] = {"entry": e["id"], "truth": truth, "name": name}  # for the other side / side shot of this crown
-    return dict({"saved": name, "folder": str(root), "count": total, "copied": copied, "case": truth, "note": note.strip(),
+    return dict({"saved": name, "folder": str(root), "count": total, "copied": [], "case": truth, "note": note.strip(),
                  "looks": e.get("looks", 0)}, **train_size())
 
 
 def train_extra(body):
-    """Training mode, optional: the same crown turned over ("other side") or laid on its side
-    ("on its side"), saved with the answer just given. The program's own first answer for this
-    view is recorded too - that's what shows how well it does on each side."""
+    """Training mode, optional: the crown just answered, turned over ("other side") or laid on its
+    side ("on its side"), saved with the same answer. The crown is looked at afresh in the current
+    picture (it may have been picked up and put down elsewhere), and the program's own first answer
+    for this view is recorded - that's what shows how well it does on each side."""
     sess, last = LIVE.sess, TRAIN.get("last")
     if sess is None or not sess.running or not last:
         raise RuntimeError("Answer for the crown first.")
     view = "on its side" if body.get("view") == "side" else "other side"
     with sess.lock:
-        e = next((x for x in sess.entries if x["id"] == last["entry"]), None)
-        if e is None or e not in sess.tracks:
-            raise RuntimeError("That crown isn't under the camera any more.")
-        frame = e.get("_frame") if e.get("_frame") is not None else sess.frame
-        ranked = list(e.get("_ranked") or [])
+        frame = sess.frame
+        tracks = list(sess.tracks)
+    if frame is None or not tracks:
+        raise RuntimeError("Put the crown back under the camera.")
+    objs = sess._objects(frame)
+    if not objs:
+        raise RuntimeError("The crown wasn't found - hold still a moment.")
+    d, cnt, _ = max(objs, key=lambda o: o[0].shape.area)  # training: one crown at a time
+    ranked = sess._score(d, sess._pool())
+    e = {"contour": cnt, "_ranked": ranked, "length": round(d.shape.length, 1)}
     truth, root = last["truth"], train_folder(create=True)
     stem = last["name"][:-4]
     name = f"{stem} {'side' if view == 'on its side' else 'other side'}.jpg"
@@ -1195,11 +1239,10 @@ def train_extra(body):
     said = ranked[0][0].case if ranked else ""
     rank = next((k + 1 for k, (c, _) in enumerate(ranked) if c.case == truth), "")
     lead = (min([v for c, v in ranked if c.case != said] or [ranked[0][1]]) - ranked[0][1]) if ranked else ""
-    csv_path = root / "samples.csv"
-    with open(csv_path, "a", newline="", encoding="utf-8") as fh:
-        csv.writer(fh).writerow([datetime.now().strftime("%H:%M:%S"), name, said or "no file", truth,
+    with TRAIN_LOCK:
+        write_sample(root, [datetime.now().strftime("%H:%M:%S"), name, said or "no file", truth,
                                  "yes" if said == truth else "no", ranked[0][0].file if ranked else "",
-                                 round(ranked[0][1], 3) if ranked else "", round(lead, 3) if ranked else "", e.get("length", ""),
+                                 round(ranked[0][1], 3) if ranked else "", round(lead, 3) if ranked else "", e["length"],
                                  round(sess.px_per_mm, 2), round(sess.scale_corr, 3), "", "", rank,
                                  "; ".join(f"{c.case} {v:.3f}" for c, v in ranked[:5]), len(sess.pool_all), "", date_kind(),
                                  view, *crop, empty, top10(e)])

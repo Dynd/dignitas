@@ -405,6 +405,7 @@ class LiveSession:
         self.health = ("Good", "ok", "", "")
         self.last_frame_t = 0.0
         self.moving_since = None
+        self.motion_count, self.look_count, self.look_after_motion = 0, 0, 0  # for training's extra pictures
         # Size: a crown's outline sits a few mm above the surface, nearer the lens, so the camera
         # sees it slightly larger - the more so the higher the outline and the closer the camera.
         # For a resting position whose outline is h mm up, the photo is scaled by
@@ -595,6 +596,8 @@ class LiveSession:
                 self._check_health(f, moving)
                 last_health = now
             if moving:
+                if still_since is not None:
+                    self.motion_count += 1  # something moved (e.g. a crown turned over)
                 still_since = None
                 self.moving_since = self.moving_since or now
                 self.status = "Hold still" if self.tracks else "Place a crown"
@@ -611,6 +614,8 @@ class LiveSession:
                 t0 = time.time()
                 try:
                     self._analyse(f)
+                    self.look_count += 1
+                    self.look_motion = self.motion_count  # this look came after the latest movement
                 except Exception as e:  # keep the camera running whatever happens
                     self.status, self.hint = "Couldn't read the crown", str(e)
                 self.timing = time.time() - t0
@@ -1488,6 +1493,7 @@ class LiveSession:
                         source_done=bool(getattr(self.src, "done", False)), focus=self.get_focus(),
                         sharpness=round(self.focus_score), surface_learned=self.bg_lab is not None,
                         scale_corr=round(self.scale_corr, 3), size_crowns=len(self._size_rows), identified=self.identified, error=self.error, sid=self.sid,
+                        motion_count=self.motion_count, look_motion=getattr(self, "look_motion", 0),
                         calibrated=self.calibrated, missing_cases=self._missing_cases(per_case),
                         nofile_count=sum(1 for e in self.entries if e["decision"] == "nofile"),
                         health=dict(zip(("word", "level", "detail", "advice"), self.health)),
