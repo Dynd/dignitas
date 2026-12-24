@@ -109,6 +109,10 @@ A case can have several crowns, one STL file each, e.g. `A1 1 1929662.stl` and `
 - **Photo mode:** the notice at the bottom right lists the cases that are missing a crown and which file wasn't found; a selected crown shows "2 of 3 found on this board" and the missing file; searching a case says how many of its crowns are missing.
 - **Live mode:** the answer says "This case has 2 crowns: 1 seen so far", and Recent crowns shows 1/2.
 
+## Starting up and the quick tour
+
+The program starts in photo mode with an empty photo box and reads nothing yet: STL files are read when you press **Match crowns** or **Start camera**. The first time each mode is opened, a short tour (up to three spotlights) shows where to start; **Skip** ends it, and **? → Quick tour** shows it again.
+
 ## One matching logic
 
 Photo mode, live mode and training mode find the crowns differently (a board photo with four markers, or a camera over an empty surface), but from the crown outlines onwards they use exactly the same functions in `crown_matcher.py`: the size model (how much larger a crown looks the higher its outline sits above the surface), fitting the size to the crowns, comparing outlines with every resting position of every STL file, and the judge that decides (one-to-one assignment, confidence as the lead, limits for bridges and front teeth, 'no file'). A crown judged alone needs a clearer lead than one judged on a full board, by one rule for all modes. Improvements to matching therefore always reach every mode.

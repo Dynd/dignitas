@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.9.2"  # the interface checks it carries the same number
+VERSION = "2.9.4"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -96,7 +96,7 @@ DEFAULTS = {
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
     "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": True, "anatomy": True,
-    "train_both_sides": True, "train_side_shots": True,
+    "train_both_sides": True, "train_side_shots": True, "tours_done": {},
     "skip_holidays": True, "age_counts": {}, "files_per_day": 0.0, "guide_lines": True,
     "train_dir": str(Path.home() / "Documents" / "Crown Matcher training"),
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
@@ -1231,6 +1231,10 @@ def train_extra(body):
         raise RuntimeError("The crown wasn't found - hold still a moment.")
     d, cnt, _ = max(objs, key=lambda o: o[0].shape.area)  # training: one crown at a time
     ranked = sess._score(d, sess._pool())
+    if sess.extra_pool:  # the second look's files count here too, as for the first side
+        xpool = cm.scaled_pool(sess.extra_pool, sess._size(), cache=sess._xpool_cache)
+        X, _ = cm.score_crowns([d], xpool)
+        ranked = sorted(ranked + [(xpool[k], float(X[0, k])) for k in np.argsort(X[0])[:10] if np.isfinite(X[0, k])], key=lambda t: t[1])
     e = {"contour": cnt, "_ranked": ranked, "length": round(d.shape.length, 1)}
     truth, root = last["truth"], train_folder(create=True)
     stem = last["name"][:-4]

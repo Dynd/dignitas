@@ -2,6 +2,17 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.9.4
+- Training mode: the turn-over and side prompts now use the program's gold on its dark panels, with a slow glow and the turning arrow, instead of bright blue - still impossible to miss, also as a banner on the camera picture.
+
+## 2.9.3
+- Starting the program no longer shows a photo or starts reading STL files: the photo box starts empty, and STL files are read only when you press Match crowns or Start camera (or change the dates while the camera runs).
+- A short first-run tour for each mode: up to three spotlights (photo mode: the photo, the STL folder, the guide under ?; live mode: the camera, Calibrate, the guide; training mode: the answer buttons, the training folder, the guide). Skip ends it, it only shows once per mode, and 'Quick tour' under ? shows it again.
+- Training mode: the prompts to turn a crown over or lay it on its side are bright blue with a turning arrow, and also appear as a banner on the camera picture.
+- Training mode, cases with several crowns: once a crown is done the screen says 'This crown is done - take it out of view and put the next crown of case 1931270 under the camera.' Recent crowns shows 1/3, 2/3 ... for them, as in live mode.
+- Training mode: the other side is also compared with the second look's files (the days before the dates), as the first side already was.
+- From the 24 Dec redo run: the overflow error is gone (every answer has its line). Of the crowns whose file was in the dates, 10 of 11 were right first; found by the second look, 6 of 8; 4 crowns had files from even earlier, which no dates covered.
+
 ## 2.9.2
 - Training mode: for a case with several crowns the instruction now reads 'This case has 3 crowns, put one crown at a time on the screen.'
 
