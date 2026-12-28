@@ -117,6 +117,10 @@ By default the camera keeps focusing by itself; Calibrate locks only exposure an
 
 Lay the crowns on the black mat or the carbon fibre board, with the four markers on it. On a patterned surface (wood grain, print, scratches) far more objects than crowns are found; the notice then says so.
 
+## Marker size (first run)
+
+After the first tour the program asks for the size of one cut-out marker, measured with a ruler from dashed line to dashed line (38 mm when printed at 100 %). It can't be skipped: every crown is measured from the markers, and a marker printed with "Fit to page" is the most likely reason crowns don't match. The window has its own **Print markers** button for stations without markers yet. Change the size later under Advanced → Printed marker.
+
 ## Starting up and the quick tour
 
 The program starts in photo mode with an empty photo box and reads nothing yet: STL files are read when you press **Match crowns** or **Start camera**. The first time each mode is opened, a short tour (up to three spotlights) shows where to start; **Skip** ends it, and **? → Quick tour** shows it again.

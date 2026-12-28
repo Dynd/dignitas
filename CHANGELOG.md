@@ -2,6 +2,17 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.9.8
+- The marker size window has its own Print markers button, for stations that don't have markers yet (print at 100 %, cut one out, measure it and enter the size), and a mm / inches switch, which sets the units for the whole program.
+
+## 2.9.7
+- First run: right after the short tour (or at the next start for stations already in use), the program asks you to measure one cut-out marker and enter its size. It can't be skipped: everything is measured from the markers, and a wrongly printed marker (for example with 'Fit to page') is the most likely reason crowns don't match.
+- Photo mode: a photo taken with the camera above the mat (Take photo) is now measured with that camera's perspective. Up close, a crown standing higher looks noticeably larger than on a phone photo, which made the size look wrong and could stop every automatic match. When the size still has to be bent a lot, the notice now points to the marker size as well as the dates.
+- Take photo can only be pressed once the camera picture is there and has had a moment to settle (Calibrate in the camera window too).
+- Match crowns pulses once a photo is ready, as the next step.
+- The 'older copy is still running' banner is gone (it could show when no older copy was running; the program closes an older copy by itself when it starts).
+- The guide under ? is rewritten: shorter, plain English, no rows, and a description of the camera check in live mode.
+
 ## 2.9.6
 - Live and training mode: with the camera focusing by itself, a hand in the picture can pull the focus. A still picture is now only matched once the focus is back (judged on the marker, which is always in view and always sharp-edged); the program waits up to 3 seconds and shows 'Focusing' meanwhile, so a crown is never read from a soft picture.
 - STL file names from other sites are read correctly: units in brackets ('A2 (2) 1933913'), the shade after other words ('ML A2 (1) 1934858' is shade A2) and shades with a prefix ('ZA2'); words like RUSH and endings like '_29_0' were already fine. Crowns of one case were always kept apart by their files; now their unit numbers are right too.

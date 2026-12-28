@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.9.6"  # the interface checks it carries the same number
+VERSION = "2.9.8"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -96,7 +96,7 @@ DEFAULTS = {
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
     "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": True, "anatomy": True,
-    "train_both_sides": True, "train_side_shots": True, "tours_done": {}, "lock_focus": False,
+    "train_both_sides": True, "train_side_shots": True, "tours_done": {}, "lock_focus": False, "marker_checked": False,
     "skip_holidays": True, "age_counts": {}, "files_per_day": 0.0, "guide_lines": True,
     "train_dir": str(Path.home() / "Documents" / "Crown Matcher training"),
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
@@ -591,6 +591,18 @@ def photo_date(text):
         return datetime.fromtimestamp(Path(path).stat().st_mtime).date()
     except (OSError, ValueError):
         return None
+
+
+def photo_focal(path, img):
+    """A photo taken with the camera above the mat (Take photo) has that camera's much shorter
+    focal length - so crowns standing higher look larger than on a phone photo from further away.
+    Phone photos keep the phone value."""
+    try:
+        if Path(path).resolve().parent == (DATA_DIR / "Camera photos").resolve():
+            return lv.FOCAL_PX * img.shape[1] / 3840.0
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def dates_estimate(d_from, d_to):
@@ -1443,7 +1455,8 @@ def _run(job, cfg):
                          px_per_mm=float(cfg["px_per_mm"]) if cfg["scale_mode"] == "fixed" else None,
                          background="auto", use_color=use_shade, refs=refs or None,  # the background is recognised by itself
                          ok_diff=ok_diff, ok_margin=ok_margin, log=lambda m: job.say(line=m),
-                         progress=stage_say, puck_of=puck_of, extra=extra_lib(stl_dirs_of(cfg), d_from))
+                         progress=stage_say, puck_of=puck_of, extra=extra_lib(stl_dirs_of(cfg), d_from),
+                         focal_px=photo_focal(photo, img))
     except RuntimeError as e:
         raise RuntimeError(f"{e}. Make sure all four corner markers are in the photo.") from None
     rect, dets, rows, info = res["rect"], res["dets"], res["rows"], res["info"]

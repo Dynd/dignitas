@@ -1559,13 +1559,13 @@ def is_small(shape):
 
 
 def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.02, use_color=True, n_alts=4,
-                 calibrate=True, unmatched=0.30, progress=None, photo_px_per_mm=10.0, puck_of=None, extra=None):
+                 calibrate=True, unmatched=0.30, progress=None, photo_px_per_mm=10.0, puck_of=None, extra=None, focal_px=None):
     """Photo mode: the shared matching logic (SizeModel, fit_size, scaled_pool, judge) applied to
     every crown on the board at once, plus optional shade. Each row carries the top alternatives
     for review. Crowns with no fitting file come back UNMATCHED; one that fits a file already
     taken by another crown just as well gets a note (a second copy?)."""
     say = progress or (lambda text, f: None)
-    size = SizeModel(1.0, photo_px_per_mm, FOCAL_PX["photo"])
+    size = SizeModel(1.0, photo_px_per_mm, focal_px or FOCAL_PX["photo"])  # the camera's own focal length if known
     if calibrate and len(dets) >= 4:
         say("Checking the photo's scale against the files", 0.0)
         d2, cmax = size_rows([d.shape.sig for d in dets], lib)
@@ -1683,7 +1683,7 @@ def shade_groups(dets, lib, refs, max_de=12.0):
 
 def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, background="auto",
             use_color=False, ok_diff=0.18, ok_margin=0.02, calibrate=True, refs=None, log=print, progress=None, puck_of=None,
-            extra=None):
+            extra=None, focal_px=None):
     """Photo + candidate files -> crowns, matches and notes. board_mm=(w, h) uses an entered
     board size; None measures the board from the markers. background: auto / plain / carbon.
     progress(text, fraction) reports the stage (fractions follow measured stage times)."""
@@ -1711,6 +1711,7 @@ def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, b
     open_masks(lib, tex if textured else 0.0, fine=False)  # photo mode: 0.1 mm (the photo's detail)
     rows, S, learned, minfo = run_matching(dets, lib, refs=refs, use_color=use_color, ok_diff=ok_diff,
                                            photo_px_per_mm=float(rinfo.get("photo_px_per_mm") or 10.0), puck_of=puck_of, extra=extra,
+                                           focal_px=focal_px,
                                            ok_margin=ok_margin, calibrate=calibrate,
                                            progress=lambda text, f: say(text, 0.63 + 0.37 * f))
     info = dict(rinfo, **minfo, textured=textured, busy_background=busy)
