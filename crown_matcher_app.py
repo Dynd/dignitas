@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.9.4"  # the interface checks it carries the same number
+VERSION = "2.9.6"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -91,12 +91,12 @@ DEFAULT_STL_DIR = "Z:\\Core Files Alpha\\Milled Cases"
 SETTINGS_VERSION = 5
 
 DEFAULTS = {
-    "photo": "", "stl_dirs": [DEFAULT_STL_DIR], "reports_dir": "",
+    "photo": "", "stl_dirs": [], "reports_dir": "",  # no STL folder until one is chosen (then remembered)
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
     "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": True, "anatomy": True,
-    "train_both_sides": True, "train_side_shots": True, "tours_done": {},
+    "train_both_sides": True, "train_side_shots": True, "tours_done": {}, "lock_focus": False,
     "skip_holidays": True, "age_counts": {}, "files_per_day": 0.0, "guide_lines": True,
     "train_dir": str(Path.home() / "Documents" / "Crown Matcher training"),
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
@@ -142,6 +142,7 @@ def load_settings():
     out = dict(DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS})
     out["stl_dirs"] = [str(d).replace("\\\\", "\\") for d in (out.get("stl_dirs") or []) if str(d).strip()]
     cm.SKIP_HOLIDAYS = bool(out.get("skip_holidays", True))
+    lv.LOCK_FOCUS = bool(out.get("lock_focus", False))  # off: the camera keeps focusing by itself
     cm.SMART_AGES = learned_ages(out.get("age_counts") or {})
     return out
 
@@ -1492,6 +1493,7 @@ def _run(job, cfg):
                           files_without_crown=info["files_without_crown"], scale=info["scale"],
                           case_files={c: fs for c, fs in case_files(lib).items() if len(fs) > 1},
                           dates_suspect=info.get("dates_suspect"),
+                          busy_background=info.get("busy_background"),
                           range_note=range_note(d_from, d_to),
                           textured=info.get("textured"), thresholds={"diff": ok_diff, "margin": ok_margin},
                           display_ppm=round(cm.PPM * scale, 3))

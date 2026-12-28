@@ -17,9 +17,9 @@ Switch **Live** on in the top bar. The screen changes for working with a fixed c
 **Setting up (once per station)**
 
 1. Plug in the camera by USB and choose it under **Camera → Source** (choosing another camera while one runs switches to it straight away); cameras are listed by name, without opening them. If the list looks wrong (after plugging a camera in or out), press the round-arrow button next to it. Press **Start camera**. A 4K camera can take a while to deliver its first picture; the program tries DirectShow first, then Windows Media Foundation, and gives up after a minute with a message instead of hanging.
-2. Keep one printed marker in a corner of the view - live mode needs only one (photo mode needs four). Cut it out along its dashed line, keeping the white border, not along the black square - clear the surface and press **Calibrate** (it pulses after the camera starts until you do). In one go it lets the camera focus, locks focus and exposure, reads the scale from the marker and learns what the empty surface looks like. Press it again whenever the set-up changes. **Camera settings…** opens the driver's own controls.
+2. Take all crowns out of view (Calibrate needs an empty mat and refuses otherwise). Keep one printed marker in a corner of the view - live mode needs only one (photo mode needs four). Cut it out along its dashed line, keeping the white border, not along the black square - clear the surface and press **Calibrate** (it pulses after the camera starts until you do). In one go it lets the camera focus, locks focus and exposure, reads the scale from the marker and learns what the empty surface looks like. Press it again whenever the set-up changes. **Camera settings…** opens the driver's own controls.
 3. Enter the marker's measured size under Advanced → Printed marker (the program also fits the size to the crowns, see Size below).
-4. The word under Calibrate says how the picture looks for matching ("Good", or e.g. "Too bright", "Blurry", "Too far", "Lighting", "Crown detail" when crowns show no surface detail, "Cut markers" when markers are still on the print sheet, "Uneven light", "Harsh light", "Crown at edge", "Crowns touching", "Dirty mat", "Camera moved", "Marker" when the marker isn't visible, "Recalibrate" when the marker looks a different size because the camera moved). It only turns orange or red, and pulses slowly, when something really gets in the way; several problems show at once (up to three, most serious first); it never stops anything. Click a word for what to do.
+4. The word under Calibrate says how the picture looks for matching ("Good", or e.g. "Too bright", "Blurry", "Too far", "Lighting", "Crown detail" when crowns are too dark for a clean outline, "Cut markers" when markers are still on the print sheet, "Uneven light", "Harsh light", "Crown at edge", "Crowns touching", "Dirty mat", "Camera moved", "Marker" when the marker isn't visible, "Recalibrate" when the marker looks a different size because the camera moved). It only turns orange or red, and pulses slowly, when something really gets in the way; several problems show at once (up to three, most serious first); it never stops anything. Click a word for what to do.
 
 Under Advanced (live mode): **Camera resolution**, **Lock focus and exposure** (on by default) and **Remove confirmed files from the list** (off by default: STL files always stay available, even after their crown was taken away).
 
@@ -53,7 +53,7 @@ The program always starts in photo mode. Your choices (look, folders, camera, op
 - **Photo.** The photo of the board, or a folder (its newest photo is used); Browse opens the Windows dialog. You can also drag a photo onto the viewer, or press **Take photo with the camera…**: choose the camera, wait for its picture and take the photo. A new photo shows in the viewer straight away; Match crowns adds the outlines. **Calibrate** (next to it) opens the camera, lets it focus, locks focus and exposure and checks that all four markers are in view.
 - **STL files.** One or more folders (default `Z:\Core Files Alpha\Milled Cases`); **+ Add folder** adds another.
 - **Dates.** **Smart** (the default) picks them by itself: yesterday's workday and the one before, skipping weekends and lab holidays ("Skip holidays" under Advanced), and adjusted over time to how old the files of surely matched crowns usually are (learned from counting only; at least 2 and at most 6 workdays). Changing the dates by hand switches to **Manual**; a note then says roughly how much accuracy wider dates cost, worked out instantly without reading files. A crown without a clear match is also compared with the files of the 3 workdays before the dates (the **second look**, prepared in the background); a file from there is only taken if it fits clearly better.
-- **STL folder.** Choose the main folder. If it holds one folder per day, only the day folders for the chosen dates are opened (folders named after a date are judged by their name, others by their date).
+- **STL folder.** Empty until you choose one (then remembered). Choose the main folder. If it holds one folder per day, only the day folders for the chosen dates are opened - folders named after a date ("2026-12-21", "12-21-2026", or just "12.28") are judged by their name, others by their date. STL files without a 7-digit case number (jaw scans, models) are left out.
 - **Audit Trail Output Folder** (under Advanced): the program writes one text file per day there, "Crown Matcher audit trail YYYY-MM-DD.txt", with everything shown under Audit plus every decision (runs, automatic matches, confirmations, live crowns, clears). Nothing else is written there; photos taken with the camera are kept with the program's own data.
 
 **Sensitivity** (under Advanced, both modes). Strict sends more crowns to review; lenient accepts more automatically. Moving it after a run re-sorts the results instantly.
@@ -108,6 +108,14 @@ A case can have several crowns, one STL file each, e.g. `A1 1 1929662.stl` and `
 
 - **Photo mode:** the notice at the bottom right lists the cases that are missing a crown and which file wasn't found; a selected crown shows "2 of 3 found on this board" and the missing file; searching a case says how many of its crowns are missing.
 - **Live mode:** the answer says "This case has 2 crowns: 1 seen so far", and Recent crowns shows 1/2.
+
+## Camera focus
+
+By default the camera keeps focusing by itself; Calibrate locks only exposure and white balance. A hand in the picture can pull the focus, so a still picture is only matched once the marker (always in view, always sharp-edged) is sharp again - the program waits up to 3 seconds, showing "Focusing". **Lock focus after Calibrate** (Advanced, off) locks the focus too, for cameras whose focus wanders.
+
+## Photo mode surface
+
+Lay the crowns on the black mat or the carbon fibre board, with the four markers on it. On a patterned surface (wood grain, print, scratches) far more objects than crowns are found; the notice then says so.
 
 ## Starting up and the quick tour
 

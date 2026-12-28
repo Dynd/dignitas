@@ -44,6 +44,9 @@ PPM = 10.0  # working resolution, pixels per millimetre
 CASE_RE = re.compile(r"(?<!\d)(\d{7})(?!\d)")
 
 
+SHADE_RE = re.compile(r"(?:^|[A-Z])(?:[A-D][1-4](?:[,.]5)?|OM[1-3]|BL[1-4]|[0-5]M[1-3](?:[,.]5)?|[0-5][LR][1-3](?:[,.]5)?)$|^(?:[A-D][1-4](?:[,.]5)?|OM[1-3]|BL[1-4]|[0-5]M[1-3])$")
+
+
 def parse_filename(name: str):
     """Lab file names: the shade is everything before the first space, the case number is the
     7-digit number, and a small number between them (if any) tells units of one case apart.
@@ -52,10 +55,12 @@ def parse_filename(name: str):
     m = CASE_RE.search(stem)
     if not m:
         return None
-    first = stem.split(" ", 1)[0]
-    shade = first.upper() if " " in stem and m.start() >= len(first) else ""
-    between = stem[len(first):m.start()].split() if shade else []
-    nums = [t for t in between if t.isdigit() and len(t) <= 2]
+    before = stem[:m.start()].split()
+    # the shade: the first word that looks like one (A1-D4, OM1, BL2, 2M2 ..., also with a prefix
+    # such as "ZA2"); other labs put words like "ML" or "RUSH" before or after it
+    shade = next((t.upper() for t in before if SHADE_RE.search(t.upper())), before[0].upper() if before else "")
+    # the unit: a small number between the shade and the case number, plain or in brackets: "2", "(2)"
+    nums = [t.strip("()") for t in before[1:] if t.strip("()").isdigit() and len(t.strip("()")) <= 2]
     unit = int(nums[-1]) if nums else 1
     return shade, m.group(1), unit
 
@@ -217,6 +222,8 @@ def _to_photo_res(mask):
 def make_shape(mask, ppm=PPM, res=None) -> Shape:
     m = (mask > 0).astype(np.uint8)
     cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not cnts or m.sum() < 4:
+        raise ValueError("empty outline")
     cont = max(cnts, key=cv2.contourArea)
     mom = cv2.moments(m, binaryImage=True)
     cx, cy = mom["m10"] / mom["m00"], mom["m01"] / mom["m00"]
@@ -422,10 +429,23 @@ class Cancelled(Exception):
     """A newer request replaced this one (e.g. the dates were changed)."""
 
 
-def folder_date(name):
-    """A date in a folder's name ("2026-12-21", "20261221", "12-21-2026", "21.12.2026", "2026_12_21"),
-    or None. Case numbers (7 digits) are never taken for dates."""
+def folder_date(name, near=None):
+    """A date in a folder's name ("2026-12-21", "20261221", "12-21-2026", "21.12.2026", "2026_12_21",
+    or just "12.28" / "12-28" with no year - then the year closest to `near` is taken), or None.
+    Case numbers (7 digits) are never taken for dates."""
     import datetime as _dt
+    m = re.fullmatch(r"\W*([01]?\d)[._-]([0-3]?\d)\W*", name.strip())  # month.day, no year
+    if m:
+        ref = near or _dt.date.today()
+        best = None
+        for y in (ref.year - 1, ref.year, ref.year + 1):
+            try:
+                d = _dt.date(y, int(m.group(1)), int(m.group(2)))
+            except ValueError:
+                continue
+            if best is None or abs((d - ref).days) < abs((best - ref).days):
+                best = d
+        return best
     pats = [(r"(?<!\d)(20\d\d)[-_. ]?([01]\d)[-_. ]?([0-3]\d)(?!\d)", (1, 2, 3)),   # year month day
             (r"(?<!\d)([0-3]?\d)\.([01]?\d)\.(20\d\d)(?!\d)", (3, 2, 1)),            # day.month.year
             (r"(?<!\d)([01]?\d)[-_/]([0-3]?\d)[-_/](20\d\d)(?!\d)", (3, 1, 2))]        # month-day-year
@@ -466,7 +486,7 @@ def list_stl_files(folder, day, progress=None, day_to=None, cancelled=lambda: Fa
                     if e.is_dir(follow_symlinks=False):
                         if e.name.startswith((".", "$")):
                             continue
-                        named = folder_date(e.name)
+                        named = folder_date(e.name, hi_d)
                         if named is not None:  # a day folder (other labs keep one per day): go by its name
                             if lo_d <= named <= hi_d:
                                 stack.append(e.path)
@@ -594,13 +614,15 @@ def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files
     cache_dir.mkdir(parents=True, exist_ok=True)
     manifest = stl_dir / "batch.json"
     if files is not None:
-        entries = []
+        entries, skipped = [], 0
         for p in files:
             meta = parse_filename(p.name)
             if meta is None:
-                print(f"  ! skipping {p.name}: no 7-digit case number in the name")
+                skipped += 1  # scans, models, jaws ... - not crowns
                 continue
             entries.append((p, p.name, *meta, "", ""))
+        if skipped:
+            print(f"  ({skipped} STL files without a 7-digit case number in the name left out)")
     elif manifest.exists():
         entries = []
         for r in json.loads(manifest.read_text()):
@@ -966,6 +988,8 @@ def trim_sprue(mask, ppm=PPM, stub_mm=3.0, min_area_mm2=1.2, min_thick_mm=0.45):
     n2, lab2, st2, _ = cv2.connectedComponentsWithStats(out, connectivity=8)  # keep the crown itself
     if n2 > 2:
         out = (lab2 == 1 + int(np.argmax(st2[1:, cv2.CC_STAT_AREA]))).astype(np.uint8)
+    if out.sum() < 0.75 * m.sum():  # a stub is a small knob on a crown, never most of the outline
+        return mask
     return (out * 255).astype(np.uint8) if mask.max() > 1 else out
 
 
@@ -979,9 +1003,16 @@ def detect(img, ppm=PPM, keepout=None, texture_mm=0.3, region=None, res=None):
         x, y, w, h = cv2.boundingRect(c)
         local = np.zeros((h + 6, w + 6), np.uint8)
         cv2.drawContours(local, [c - [x - 3, y - 3]], -1, 255, -1)
+        try:
+            shape = make_shape(local, ppm, res)
+        except ValueError:
+            continue  # not a usable outline (a speck of a patterned background)
         trimmed = trim_sprue(local, ppm)
-        alt = make_shape(trimmed, ppm, res) if np.count_nonzero(trimmed) != np.count_nonzero(local) else None
-        dets.append(Detection(i + 1, c, make_shape(local, ppm, res), measure_color(lab_img, c, ppm), alt_shape=alt))
+        try:
+            alt = make_shape(trimmed, ppm, res) if np.count_nonzero(trimmed) != np.count_nonzero(local) else None
+        except ValueError:
+            alt = None
+        dets.append(Detection(len(dets) + 1, c, shape, measure_color(lab_img, c, ppm), alt_shape=alt))
     return dets
 
 
@@ -1672,12 +1703,17 @@ def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, b
     say("Preparing the STL outlines for this photo", 0.55)
     log(f"{len(dets)} crowns found on the board ({'textured' if textured else 'plain'} background, "
         f"photo {rinfo.get('photo_px_per_mm', '?')} px/mm)")
+    busy = None
+    if len(dets) > max(40, 1.4 * len(lib)):
+        # far more "crowns" than files: the surface has a pattern (wood grain, print, scratches)
+        busy = {"found": len(dets), "files": len(lib)}
+        log(f"{len(dets)} objects for {len(lib)} STL files: the background seems to have a pattern")
     open_masks(lib, tex if textured else 0.0, fine=False)  # photo mode: 0.1 mm (the photo's detail)
     rows, S, learned, minfo = run_matching(dets, lib, refs=refs, use_color=use_color, ok_diff=ok_diff,
                                            photo_px_per_mm=float(rinfo.get("photo_px_per_mm") or 10.0), puck_of=puck_of, extra=extra,
                                            ok_margin=ok_margin, calibrate=calibrate,
                                            progress=lambda text, f: say(text, 0.63 + 0.37 * f))
-    info = dict(rinfo, **minfo, textured=textured)
+    info = dict(rinfo, **minfo, textured=textured, busy_background=busy)
     if minfo["scale"] != 1.0:
         log(f"Scale corrected by {100 * (minfo['scale'] - 1):+.0f}% from the STL files "
             "(the printed markers may not be exactly 30 mm)")

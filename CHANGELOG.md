@@ -2,6 +2,19 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.9.6
+- Live and training mode: with the camera focusing by itself, a hand in the picture can pull the focus. A still picture is now only matched once the focus is back (judged on the marker, which is always in view and always sharp-edged); the program waits up to 3 seconds and shows 'Focusing' meanwhile, so a crown is never read from a soft picture.
+- STL file names from other sites are read correctly: units in brackets ('A2 (2) 1933913'), the shade after other words ('ML A2 (1) 1934858' is shade A2) and shades with a prefix ('ZA2'); words like RUSH and endings like '_29_0' were already fine. Crowns of one case were always kept apart by their files; now their unit numbers are right too.
+- The 'Crown detail' warning now only appears when crowns are too dark. In the 24 and 28 Dec batches, bright (washed-out) crowns were right first more often (81 %) than crowns lit to show surface detail (66 %) - the clean outline matters more than surface detail for now.
+- Wording: Calibrate now says it needs an empty mat.
+
+## 2.9.5
+- Fixed: photo mode stopped with 'ValueError: max() iterable argument is empty'. On a patterned surface (the wooden desk in Georgia: 132 objects found for 6 crowns) the sprue check could take away all of a small speck, leaving an empty outline. A sprue stub is now never more than a small part of an outline, and an empty outline is simply left out.
+- Photo mode: when far more objects than STL files are found, the notice says the background has a pattern (wood grain, print, scratches) and to lay the crowns on the black mat or the carbon fibre board with the four markers on it.
+- Camera focus: by default the camera now keeps focusing by itself and only exposure and white balance are locked - some cameras jumped out of focus the moment their focus was locked. 'Lock focus after Calibrate' under Advanced (off) brings the lock back for cameras whose focus wanders.
+- Calibrate refuses while crowns lie on the mat and says so ('Take the crowns out of view first ... it needs an empty mat'); its tooltip and the live tour say it too.
+- STL folders: there's no default folder any more - the box is empty until one is chosen, then remembered. Day folders named without a year (like '12.28') are recognised, so only the days in range are opened (e.g. P:\_Milling\_Dry Mill\12.28\_Crowns\...). STL files without a case number (jaw scans, models) are left out with one summary line instead of a line each.
+
 ## 2.9.4
 - Training mode: the turn-over and side prompts now use the program's gold on its dark panels, with a slow glow and the turning arrow, instead of bright blue - still impossible to miss, also as a banner on the camera picture.
 

@@ -36,9 +36,13 @@ FOCAL_PX = 1370.0  # the IPEVO's focal length in pixels at 4K, fitted on the sec
 
 
 # ---------------------------------------------------------------- frame sources
+LOCK_FOCUS = False  # Advanced "Lock focus after Calibrate" (off: the camera keeps focusing by itself)
+
+
 class CameraSource:
-    """One camera. Opening only asks for the format and size; focus and exposure are locked
-    after the first picture has arrived, because every setting can make a driver pause."""
+    """One camera. Opening only asks for the format and size; exposure (and, if switched on,
+    focus) are locked after the first picture has arrived, because every setting can make a
+    driver pause."""
 
     def __init__(self, index=0, res="3840x2160", lock=True, focus=None, api=None):
         if api is None:
@@ -101,6 +105,24 @@ class CameraSource:
         and set back after autofocus is switched off: many drivers otherwise jump back to an old
         manual focus position the moment autofocus goes off (the "snap" out of focus). Reading the
         current exposure and setting it back switches DirectShow cameras to manual at today's value."""
+        if not LOCK_FOCUS and focus is None:
+            # Default: exposure and white balance are locked, focus is left to the camera. Some
+            # drivers can't hold a found focus when autofocus goes off (it "snaps" away), and the
+            # program only looks at still pictures, by which time autofocus has settled.
+            for prop, val in ((cv2.CAP_PROP_AUTOFOCUS, 1), (cv2.CAP_PROP_AUTO_WB, 0)):
+                try:
+                    self.cap.set(prop, val)
+                except cv2.error:
+                    pass
+            try:
+                e = self.cap.get(cv2.CAP_PROP_EXPOSURE)
+                if e not in (None, 0, -1):
+                    self.cap.set(cv2.CAP_PROP_EXPOSURE, e)
+                else:
+                    self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
+            except cv2.error:
+                pass
+            return
         pos = None
         try:
             pos = self.cap.get(cv2.CAP_PROP_FOCUS)
@@ -140,7 +162,7 @@ class CameraSource:
             if getattr(self, "_verify_at", None) and time.time() >= self._verify_at:
                 self._verify_at = None
                 before = getattr(self, "_sharp_before", None)
-                if before and sharpness(frame) < 0.6 * before:
+                if LOCK_FOCUS and before and sharpness(frame) < 0.8 * before:
                     # this camera loses its focus when autofocus is switched off: leave autofocus on
                     try:
                         self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)
@@ -525,6 +547,10 @@ class LiveSession:
             self.src.focus_then_lock(2.5)
             time.sleep(3.2)  # wait for the focused, locked picture
         ppm = self.calibrate()
+        n = self.crowns_in_view(self.frame)
+        if n:
+            raise RuntimeError(f"Take the crown{'s' if n > 1 else ''} out of view first ({n} on the mat), then press Calibrate again - "
+                               "it needs an empty mat.")
         self.reset_background()
         self.calibrated = True
         return ppm
@@ -609,7 +635,7 @@ class LiveSession:
             # look again every few seconds even if nothing seems to have changed, so the view
             # can never stay stuck on crowns that are gone
             due = now - last_look > 2.5
-            if now - still_since >= 0.3 and (changed or due):
+            if now - still_since >= 0.3 and (changed or due) and not self._refocusing(f, now - still_since):
                 analysed, last_look, self._force = small, now, False
                 t0 = time.time()
                 try:
@@ -622,6 +648,31 @@ class LiveSession:
             elif now - still_since > 6 and not self.tracks and now - self.bg_t > 30:
                 self._learn_empty(f)  # follow slow lighting changes while nothing is on the surface
             self._render(f)
+
+    def _refocusing(self, f, still_for):
+        """With autofocus on (the default), a hand in the picture can pull the focus; once the
+        hand is gone the camera refocuses on the mat within a moment. A still picture that is
+        clearly less sharp than this session's sharp pictures is not matched yet - the program
+        waits (up to 3 s) for the focus to come back, so a crown is never read from a soft picture."""
+        if LOCK_FOCUS or not isinstance(self.src, CameraSource) or not self.marker_boxes:
+            return False
+        # judged on the marker: always in the same place, sharp black-and-white edges, and the same
+        # whether crowns lie on the mat or not
+        x0, y0, x1, y1 = (int(v) for v in self.marker_boxes[0])
+        crop = f[max(0, y0):max(0, y1), max(0, x0):max(0, x1)]
+        if crop.size == 0:
+            return False
+        g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        sh = float(cv2.Laplacian(g, cv2.CV_64F).var())
+        ref = getattr(self, "_sharp_ref", None)
+        if ref is None or sh > ref:
+            self._sharp_ref = sh  # the sharpest still picture so far...
+        else:
+            self._sharp_ref = 0.995 * ref + 0.005 * sh  # ...slowly following the set-up
+        if ref and sh < 0.7 * ref and still_for < 3.0:
+            self.status = "Focusing"
+            return True
+        return False
 
     # ---- picture health (passive: only says something when matching really suffers)
     def _crown_detail(self, f):
@@ -749,16 +800,12 @@ class LiveSession:
         detail = self._crown_detail(f)
         if detail is not None:
             cmed, contrast, clipped, shadow = detail
-            if cmed > 190 and (contrast < 3.0 or clipped > 0.4):
-                add("Crown detail", "warn", "The crowns look flat white: the camera shows no surface detail (cusps, fissures, the cavity). "
-                        "Outlines still work, but crown anatomy can't be compared.",
-                        "Lower the exposure in Camera settings until the crowns look off-white, or add soft light from one side, then press Calibrate.")
-            elif cmed < 80:
-                add("Crown detail", "warn", "The crowns look dark grey: too little light on them to show surface detail.",
+            # Only too dark is a problem today. Bright, washed-out crowns give crisp outlines: in the
+            # 24 and 28 Dec batches they were right first more often (81 %) than crowns lit to show
+            # surface detail (66 %). Surface detail only matters for crown anatomy, which isn't used yet.
+            if cmed < 80:
+                add("Crown detail", "warn", "The crowns look dark grey: too little light on them for a clean outline.",
                         "Raise the exposure in Camera settings or add light, then press Calibrate.")
-            elif contrast < 1.5:
-                add("Crown detail", "warn", "The crowns look evenly flat: the light is so even that cusps and fissures cast no shading.",
-                        "Add soft light from one side (a lamp low at one side of the mat), then press Calibrate.")
         if getattr(self, "light_changed", False):
             add("Lighting", "warn", "Most of the surface looks different from when it was learned (the light or the camera's "
                     "brightness changed), so crowns can't be told apart from the surface.",
@@ -854,6 +901,37 @@ class LiveSession:
             self.surface = self._find_surface(med[..., 0])
             self.bg_t = time.time()
             self.relearn = False
+
+    def crowns_in_view(self, f):
+        """How many crown-like bright objects lie on the mat (the marker left out) - Calibrate
+        wants an empty mat."""
+        lab = cv2.cvtColor(f, cv2.COLOR_BGR2LAB)
+        lo = 2.5 / self.px_per_mm
+        small = cv2.resize(lab, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA)
+        L = small[..., 0].astype(np.float32)
+        disk = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        flat = L - cv2.GaussianBlur(cv2.morphologyEx(L, cv2.MORPH_OPEN, disk(int(9 * 2.5))), (0, 0), 6)
+        surface, _ = self._find_surface(lab[..., 0])
+        if surface.shape != flat.shape:
+            surface = cv2.resize(surface.astype(np.uint8), (flat.shape[1], flat.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+        blobs = ((flat > 40) & surface).astype(np.uint8)
+        for (x0, y0, x1, y1) in self.marker_boxes:  # the marker is white on purpose
+            pad = (x1 - x0) * 0.3
+            blobs[int(max(0, (y0 - pad) * lo)):int((y1 + pad) * lo), int(max(0, (x0 - pad) * lo)):int((x1 + pad) * lo)] = 0
+        blobs = cv2.morphologyEx(blobs, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        n, _, st, _ = cv2.connectedComponentsWithStats(blobs)
+        H, W = blobs.shape
+        count = 0
+        for i in range(1, n):
+            x, y, w, h, a = st[i]
+            if not 10 <= a / 6.25 <= 2000:
+                continue
+            if x < 0.04 * W or y < 0.04 * H or x + w > 0.96 * W or y + h > 0.96 * H:
+                continue  # bright things at the very edge (the mat's rim, the camera arm) aren't crowns
+            if max(w, h) > 3.5 * max(1, min(w, h)) and a / 6.25 < 150:
+                continue  # long thin streaks (reflections) aren't crowns
+            count += 1
+        return count
 
     def _clean_background(self, lab):
         """Paint out anything bright that is already on the surface, so crowns lying there when
@@ -1018,8 +1096,15 @@ class LiveSession:
                 gray = cv2.resize(lab_c[..., 0], (full.shape[1], full.shape[0]), interpolation=cv2.INTER_AREA)
                 colour = cm.crown_colour(lab_c, cv2.resize(full, (X1 - X0, Y1 - Y0), interpolation=cv2.INTER_NEAREST), self._white)
                 trimmed = cm.trim_sprue(full, cm.MPPM)  # a possible sprue leftover: also compared without it
-                alt = cm.make_shape(trimmed, cm.MPPM) if np.count_nonzero(trimmed) != np.count_nonzero(full) else None
-                d = cm.Detection(0, cnt, cm.make_shape(full, cm.MPPM), colour, gray=gray, mask_ppm=full, alt_shape=alt)
+                try:
+                    shape = cm.make_shape(full, cm.MPPM)
+                except ValueError:
+                    continue  # not a usable outline
+                try:
+                    alt = cm.make_shape(trimmed, cm.MPPM) if np.count_nonzero(trimmed) != np.count_nonzero(full) else None
+                except ValueError:
+                    alt = None
+                d = cm.Detection(0, cnt, shape, colour, gray=gray, mask_ppm=full, alt_shape=alt)
             else:
                 crop = cv2.resize(f[Y0:Y1, X0:X1], None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
                 dets = cm.detect(crop, cm.PPM, None, texture_mm=1.5 if self.textured else 0.3)
