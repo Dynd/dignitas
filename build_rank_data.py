@@ -35,7 +35,7 @@ def items():
             yield r['picture'], r['right case'], img, None, None
 
 sess = live.LiveSession('/tmp/x', marker_mm=35 * 30 / 38, log=lambda m: None); sess.set_pool(LIB); sess.eliminate = False
-data, last_bg = [], None
+data, last_bg, recent = [], None, []
 lo, hi = int(os.environ.get('FROM', 0)), int(os.environ.get('TO', 10**6))
 for k, (name, truth, frame, empty, marker) in enumerate(items()):
     if k < lo or k >= hi: continue
@@ -59,7 +59,8 @@ for k, (name, truth, frame, empty, marker) in enumerate(items()):
     order = [int(j) for j in np.argsort(S[0]) if np.isfinite(S[0, j])][:10]
     cands = [dict(det[(0, j)], case=spool[j].case, file=spool[j].file, S=float(S[0, j]), nfiles=nfiles.get(spool[j].case, 1)) for j in order]
     data.append(dict(batch=batch, picture=name, truth=truth, cands=cands, length=float(d.shape.length), area=float(d.shape.area),
-                     size=float(sess.scale_corr), ppm=float(sess.px_per_mm)))
+                     size=float(sess.scale_corr), ppm=float(sess.px_per_mm), side=float(det.get(("side", 0), 0.0)), recent=list(recent[-3:])))
+    recent.append(truth)
     if len(data) % 20 == 0: print(len(data), 'crowns', flush=True)
 pickle.dump(data, open(out, 'wb'))
 ok = sum(1 for x in data if x['cands'] and x['cands'][0]['case'] == x['truth'])

@@ -219,6 +219,22 @@ def _to_photo_res(mask):
     return (m.reshape(h // k, k, w // k, k).max(axis=(1, 3)) * 255).astype(np.uint8)
 
 
+def photo_side(gray, mask):
+    """How much darker the middle of the crown is than its rim, in the picture (-1..1). Looking
+    into the cavity gives a darker middle; the biting surface is bright all over. A hint only."""
+    if gray is None or mask is None:
+        return 0.0
+    m = (mask > 0).astype(np.uint8)
+    if gray.shape[:2] != m.shape[:2] or m.sum() < 100:
+        return 0.0
+    dt = cv2.distanceTransform(m, cv2.DIST_L2, 3)
+    if dt.max() < 4:
+        return 0.0
+    inner, rim = dt > 0.55 * dt.max(), (dt > 0) & (dt < 0.3 * dt.max())
+    gi, gr = float(np.median(gray[inner])), float(np.median(gray[rim]))
+    return float(np.clip((gr - gi) / max(gr, 1.0), -1.0, 1.0))
+
+
 def make_shape(mask, ppm=PPM, res=None) -> Shape:
     m = (mask > 0).astype(np.uint8)
     cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
@@ -301,7 +317,7 @@ class Candidate:
 
 def _cache_key(path):
     st = Path(path).stat()
-    return hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v7".encode()).hexdigest()[:16]
+    return hashlib.sha1(f"{Path(path).name.lower()}|{st.st_size}|{int(st.st_mtime)}|v8".encode()).hexdigest()[:16]
 
 
 def _cached(path, cache_dir):
@@ -334,17 +350,19 @@ def _silhouettes(path, cache_dir):
     if cpath.exists():
         z = np.load(cpath, allow_pickle=True)
         heights = list(z["heights"]) if "heights" in z else [3.0] * len(z["probs"])
-        return list(z["masks"]), list(z["probs"]), heights, list(z["masks10"])
+        relief = list(z["relief"]) if "relief" in z else [0.0] * len(z["probs"])
+        return list(z["masks"]), list(z["probs"]), heights, list(z["masks10"]), relief
     tris = load_stl(path)
     poses = stable_poses(tris)
     masks = [render_silhouette(tris @ R.T) for _, R in poses]                    # 0.05 mm
     masks10 = [render_silhouette(tris @ R.T, ppm=PHOTO_RES) for _, R in poses]  # 0.1 mm (photo mode, Speed)
     heights = [outline_height(tris @ R.T) for _, R in poses]
+    relief = [_top_relief(tris @ R.T) for _, R in poses]  # < 0: cavity up, > 0: biting surface up
     probs = [pr for pr, _ in poses]
     arr, arr10 = np.empty(len(masks), dtype=object), np.empty(len(masks10), dtype=object)
     arr[:], arr10[:] = masks, masks10
-    np.savez_compressed(cpath, masks=arr, masks10=arr10, probs=np.array(probs), heights=np.array(heights))
-    return masks, probs, heights, masks10
+    np.savez_compressed(cpath, masks=arr, masks10=arr10, probs=np.array(probs), heights=np.array(heights), relief=np.array(relief))
+    return masks, probs, heights, masks10, relief
 
 
 SKIP_HOLIDAYS = True  # Advanced: "Skip holidays" (set from the settings)
@@ -511,6 +529,7 @@ def _silhouette_job(args):
 
 
 MASKS10 = {}  # file name -> its outlines drawn at 0.1 mm (photo mode and the Speed option)
+POSE_RELIEF = {}  # file name -> per resting position: < 0 cavity up, > 0 biting surface up
 
 
 def open_masks(lib, open_mm=0.0, fine=None):
@@ -676,8 +695,9 @@ def build_library(stl_dir, cache_dir=None, recursive=False, progress=None, files
         if res is None:
             print(f"  ! could not read {err}")
             continue
-        masks, probs, heights, masks10 = res
+        masks, probs, heights, masks10, relief = res
         MASKS10[fname] = list(masks10)
+        POSE_RELIEF[fname] = [float(r) for r in relief]
         c = Candidate(fname, shade.upper(), case, unit, nest_id, part_id)
         c.masks = list(masks)
         c.heights = list(heights)
@@ -1012,7 +1032,10 @@ def detect(img, ppm=PPM, keepout=None, texture_mm=0.3, region=None, res=None):
             alt = make_shape(trimmed, ppm, res) if np.count_nonzero(trimmed) != np.count_nonzero(local) else None
         except ValueError:
             alt = None
-        dets.append(Detection(len(dets) + 1, c, shape, measure_color(lab_img, c, ppm), alt_shape=alt))
+        crop = img[max(0, y - 3):y + h + 3, max(0, x - 3):x + w + 3]
+        gray = cv2.copyMakeBorder(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), max(0, 3 - y), 0, max(0, 3 - x), 0, cv2.BORDER_REPLICATE)[:h + 6, :w + 6]
+        gray = gray if gray.shape == local.shape else None
+        dets.append(Detection(len(dets) + 1, c, shape, measure_color(lab_img, c, ppm), alt_shape=alt, gray=gray, mask_ppm=local))
     return dets
 
 
@@ -1136,8 +1159,11 @@ def shape_scores(dets, lib, top_k=8, min_iou=0.80, progress=None, details=None):
     overlap check. Pairs that don't overlap at least min_iou are impossible (inf)."""
     D = np.array([d.shape.sig for d in dets])
     P, owner, shapes = _pose_table(lib)
-    R, pose, rot = _rms_matrix(D, P, owner, len(lib))
-    if details is not None:  # per pose: its likelihood and the crown's outline height in it
+    T = _SigTable(D, P, owner, len(lib))
+    R, pose, rot = T.per_file()
+    if details is not None:  # the crown's side from the picture; per pose: its likelihood and outline height
+        for i, d in enumerate(dets):
+            details[("side", i)] = photo_side(getattr(d, "gray", None), getattr(d, "mask_ppm", None))
         first = {}
         for k, o in enumerate(owner):
             first.setdefault(int(o), k)
@@ -1164,7 +1190,17 @@ def shape_scores(dets, lib, top_k=8, min_iou=0.80, progress=None, details=None):
             S[i, j] = diff / max(1.0, sh.length / 12.0)   # mm for a single crown, eased for long bridges
             if details is not None:
                 pr, ph = pinfo[pose[i, j]]
-                details[(i, int(j))] = dict(R=float(R[i, j]), dist=float(dist), iou=float(iou),
+                k = int(pose[i, j])
+                pk = np.roll(P[k], -int(rot[i, j]))                      # the file's outline, turned like the crown's
+                resid = D[i] - pk
+                kern = np.ones(15) / 15.0
+                smooth = np.convolve(np.r_[resid[-7:], resid, resid[:7]], kern, mode="valid")[:len(resid)]
+                fine = float(np.sqrt(np.mean((resid - smooth) ** 2)))   # small bumps and corners that don't match
+                scale = float(T.cmax[i, k] / max(T.d2[i], 1e-9))        # how much the file would like to be resized
+                pidx = k - first.get(int(j), k)
+                rel = POSE_RELIEF.get(lib[j].file, [])
+                details[(i, int(j))] = dict(R=float(R[i, j]), dist=float(dist), iou=float(iou), fine=fine, scale=scale,
+                                            relief=float(rel[pidx]) if 0 <= pidx < len(rel) else 0.0,
                                             area=float(d.shape.area / sh.area), dlen=float(d.shape.length - sh.length),
                                             dwid=float(d.shape.width - sh.width), prob=pr, height=ph, length=float(sh.length))
     return S, mm
@@ -1396,13 +1432,18 @@ def puck_prior(pool, puck_of, sure_files, bonus=0.03, min_sure=2):
 # position is, the crown's height in it and whether the case has several crowns. Each batch
 # judged by a model trained on the other batches: 64-65 % right first instead of 62 %, and no
 # batch did worse. Retrained as new training batches come in (train_rank.py).
-RANK_W = [-1.0528, -1.222, -0.6109, -0.744, -0.7113, 0.6846, 0.0321, 0.0145, 0.1968, -0.1641, -0.0956]
-RANK_MU = [0.1681, 0.0625, 0.1005, 0.0646, 0.0643, 0.0259, 0.3827, 0.3215, -1.7055, 3.142, 0.2543]
-RANK_SD = [0.0783, 0.0674, 0.1632, 0.091, 0.0372, 0.0261, 0.418, 0.3251, 1.3588, 0.9878, 0.4355]
+# 3.1: plus a hint which side is up - the picture (a darker middle = looking into the cavity)
+# against how each candidate would have to lie (agrees 87 % of the time where both are clear).
+# Each batch judged by a model trained on the others: 66 % right first instead of 62 %, no batch
+# worse. Also measured but not used yet, because they added nothing in that test: how much each
+# file had to be resized, and the fine detail of the outline (re-tested with every new batch).
+RANK_W = [-1.0224, -1.1851, -0.5958, -0.7191, -0.686, 0.6599, 0.0177, 0.0049, 0.1805, -0.1984, -0.1211, 0.5216]
+RANK_MU = [0.1681, 0.0625, 0.1005, 0.0646, 0.0643, 0.0259, 0.3827, 0.3215, -1.7055, 3.142, 0.2543, 0.0172]
+RANK_SD = [0.0783, 0.0674, 0.1632, 0.091, 0.0372, 0.0261, 0.418, 0.3251, 1.3588, 0.9878, 0.4355, 0.1026]
 RANK_TOP, RANK_MAX_SHIFT = 8, 0.05
 
 
-def learned_adjust(cands):
+def learned_adjust(cands, side=0.0):
     """cands: [(file index, outline difference, measurements, files of its case)] for one crown,
     closest first. Returns {file index: extra cost}: the learned ranking turned into outline
     units (one unit of the learned score = what the outline difference alone would mean), the
@@ -1413,8 +1454,10 @@ def learned_adjust(cands):
     S0 = c[0][1]
     Rb = min(m["R"] for _, _, m, _ in c)
     Db = min(m["dist"] for _, _, m, _ in c)
+    lie = lambda r: 1.0 if r < -0.05 else (-1.0 if r > 0.05 else 0.0)  # candidate lies cavity up / biting surface up
     F = np.array([[S, S - S0, m["R"] - Rb, m["dist"] - Db, 1 - m["iou"], abs(np.log(max(m["area"], 1e-3))),
-                   abs(m["dlen"]), abs(m["dwid"]), np.log(max(m["prob"], 1e-3)), m["height"], float(nf > 1)]
+                   abs(m["dlen"]), abs(m["dwid"]), np.log(max(m["prob"], 1e-3)), m["height"], float(nf > 1),
+                   side * lie(m.get("relief", 0.0))]  # a hint only: a mismatch costs a little, never rules a file out
                   for _, S, m, nf in c])
     sc = ((F - np.array(RANK_MU)) / np.array(RANK_SD)) @ np.array(RANK_W)
     k = RANK_SD[0] / abs(RANK_W[0])
@@ -1452,7 +1495,8 @@ def learned_prior(S, details, lib):
         nfiles[c.case] = nfiles.get(c.case, 0) + 1
     for i in range(S.shape[0]):
         order = [int(j) for j in np.argsort(S[i]) if np.isfinite(S[i, j]) and (i, int(j)) in details][:RANK_TOP]
-        adj = learned_adjust([(j, float(S[i, j]), details[(i, j)], nfiles.get(lib[j].case, 1)) for j in order])
+        adj = learned_adjust([(j, float(S[i, j]), details[(i, j)], nfiles.get(lib[j].case, 1)) for j in order],
+                             side=details.get(("side", i), 0.0))
         for j, a in adj.items():
             P[i, j] = a
     return P

@@ -123,6 +123,10 @@ Lay the crowns on a plain, dark mat with the four markers on it. On a patterned 
 
 After the first tour the program asks for the size of one cut-out marker, measured with a ruler from dashed line to dashed line (38 mm when printed at 100 %). It can't be skipped: every crown is measured from the markers, and a marker printed with "Fit to page" is the most likely reason crowns don't match. The window has its own **Print markers** button for stations without markers yet. Change the size later under Advanced → Printed marker.
 
+## Learned ranking
+
+The program learns from the training data: a ranking model, trained on every answered crown, chooses between each crown's closest candidates. It uses what the outline comparison measures (difference, signature fit, boundary distance, overlap, size agreement, how likely the resting position is, height, cases with several crowns) and a hint which side is up (the picture against how each candidate would lie). Everything it adds is a hint: it can shift a candidate a little but never rules a file out, and where it picks another case than the outline alone, that case is shown to be checked. It is retrained with each new training batch (tools/train_rank.py).
+
 ## Updates
 
 At start-up each installed copy checks whether a newer version has been published and, if so, offers it in a pop-up (Update now / Later). Updating downloads the zip, closes the program, copies the new program files over the program folder and opens it again. Settings, the marker size, learned values and the outline cache are in the user's folder (%APPDATA%\CrownMatcher) and are never touched. Without internet nothing happens. Keep the program folder somewhere the user can write to (not Program Files).

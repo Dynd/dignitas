@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "3.0.0"  # the interface checks it carries the same number
+VERSION = "3.1.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():

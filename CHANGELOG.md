@@ -2,10 +2,16 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 3.1.0
+- The learned ranking now also uses a hint which side of the crown is up: the picture (a darker middle means looking into the cavity) against how each candidate would have to lie. It agrees with the right file 87 % of the time where both are clear. Each batch judged by a model trained on the other batches: 66 % right first instead of 62 % with the outline alone, and no batch did worse. In the replays no crown was confirmed wrongly.
+- All new measurements are hints: they can shift a candidate a little but never rule a file out, and where the learned ranking picks another case than the outline alone, that case is shown to be checked. The outline matching still does most of the work.
+- Also measured, but not used yet because they added nothing in the test: how much each file had to be resized, and the fine detail of the outline. They are re-tested with every new training batch.
+- After updating, every STL file is prepared once more (how each resting position lies is now stored with it).
+
 ## 3.0.0
 - Updates: at start-up the program checks whether a newer version has been published. If so, a pop-up offers it - 'Update now' or 'Later'. Updating downloads the new version, closes the program, swaps in the new program files and opens it again. Settings, the marker size, everything learned and the prepared outlines are kept: they live in the user's own folder, not in the program folder. Without internet nothing happens.
 - Learned ranking (from 2.12.0): the program learns from every training batch - a model trained on all answered crowns chooses between each crown's closest candidates, and only ever changes which case is shown first.
-- New builds can be published straight from the GitHub workflow ('Publish' is ticked by default when running it), as a zip with only the finished program - no source code.
+- New versions are published as a zip with only the finished program - no source code.
 
 ## 2.12.0
 - Crown Matcher now learns from the training data. A ranking model trained on every answered crown so far (399 crowns from 9 batches) chooses between each crown's closest candidates, using everything measured about them - outline difference, signature fit, boundary distance, overlap, size agreement, how likely the resting position is, the crown's height, cases with several crowns. Judged fairly (each batch by a model trained only on the other batches) it puts the right case first for 64-65 % of crowns instead of 62 %, and no batch did worse. It is retrained as new training batches come in.
@@ -268,6 +274,6 @@ Newest first. The same list is shown in the program under ? → Changelog.
 
 ## 1.0 - 1.2
 - The first versions: matching crowns in one board photo to their STL files by outline, printed corner markers, review screen with closest cases, case search with a barcode scanner.
-- Windows program built with PyInstaller, also on GitHub's build service.
+- Windows program built with PyInstaller.
 - Oqcam API replaced by reading nesting-report PDFs (now an experimental option); shade matching made experimental; one STL folder with a day selection; crowns may lie any way up.
 - Dark interface in the Catalis style, bold text, Catalis logo.

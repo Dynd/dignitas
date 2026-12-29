@@ -45,6 +45,8 @@ Turning crowns over as a routine step; collecting extra data from live mode; a s
 ## Learned ranking
 - The program learns from all training data: a ranking model trained on every answered crown chooses between each crown's closest candidates (crown_matcher.py: RANK_W / RANK_MU / RANK_SD, trained with train_rank.py). Retrain it with every new training batch and check it batch by batch (each batch judged by a model trained on the others); only ship it if it is better and no batch gets worse.
 - It may only change which case is shown first: where it disagrees with the outline alone, the case is shown to be checked - it never makes anything automatic that wasn't before.
+- Every measurement is a hint: it can shift a candidate a little (bounded), never rule a file out. The outline matching does most of the work.
+- Measurements in use: outline difference and gap, signature fit, boundary distance, overlap, area and size agreement, resting-position likelihood, height, multi-crown case, which side is up (picture vs candidate). Measured but not used until they help in the fair test: resize needed, fine outline detail. Not yet measurable fairly: 'already seen' siblings (training repeats the same crown).
 
 ## Smart dates
 - Smart is on by default and a lot depends on it: yesterday's workday and the one before, skipping weekends and lab holidays, learned over time from very sure matches.
