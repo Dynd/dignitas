@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "3.1.0"  # the interface checks it carries the same number
+VERSION = "3.1.1"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -1958,21 +1958,39 @@ def _version_tuple(v):
 
 
 def check_for_update():
-    """At start-up only: is a newer version published? Quietly does nothing without internet, when
-    run from the Python files instead of the installed program, or on any problem."""
+    """At start-up only: is a newer version published? Looks at the newest few releases (also
+    ones marked as pre-release) and takes the highest version that has the program zip attached.
+    Quietly does nothing when run from the Python files instead of the installed program. The
+    outcome is written to the Audit (without any address)."""
     if not (getattr(sys, "frozen", False) or os.environ.get("CM_UPDATE_URL")):
         return
+    say = lambda m: JOB.say(line=f"Update check: {m}")
     try:
         url = os.environ.get("CM_UPDATE_URL") or base64.b64decode(_UPDATE_SRC).decode()
+        url = re.sub(r"/latest/?$", "", url) + "?per_page=10"  # the list: a release marked as pre-release counts too
         req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "CrownMatcher"})
-        with urllib.request.urlopen(req, timeout=6) as r:
-            rel = json.loads(r.read().decode("utf-8"))
-        ver = str(rel.get("tag_name") or rel.get("name") or "").lstrip("vV ")
-        asset = next((a for a in rel.get("assets") or [] if str(a.get("name", "")).lower().endswith(".zip")), None)
-        if asset and _version_tuple(ver) > _version_tuple(VERSION):
-            UPDATE.update(state="available", version=ver, url=asset.get("browser_download_url"), size=int(asset.get("size") or 0))
-    except Exception:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            rels = json.loads(r.read().decode("utf-8"))
+        if isinstance(rels, dict):
+            rels = [rels]
+        best = None
+        for rel in rels:
+            if rel.get("draft"):
+                continue
+            ver = str(rel.get("tag_name") or rel.get("name") or "").strip().lstrip("vV ")
+            asset = next((a for a in rel.get("assets") or [] if str(a.get("name", "")).lower().endswith(".zip")), None)
+            if asset and (best is None or _version_tuple(ver) > _version_tuple(best[0])):
+                best = (ver, asset)
+        if best is None:
+            say("no published version with the program zip attached was found")
+        elif _version_tuple(best[0]) > _version_tuple(VERSION):
+            UPDATE.update(state="available", version=best[0], url=best[1].get("browser_download_url"), size=int(best[1].get("size") or 0))
+            say(f"version {best[0]} is available")
+        else:
+            say(f"up to date (newest published version: {best[0]})")
+    except Exception as e:
         UPDATE["state"] = "idle"
+        say(f"the update page couldn't be reached ({type(e).__name__})")
 
 
 def install_update():

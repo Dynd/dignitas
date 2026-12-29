@@ -2,6 +2,9 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 3.1.1
+- Updates: the check at start-up now also finds a new version that was marked as a pre-release, and writes what it found to the Audit ('version 3.1.2 is available', 'up to date', 'no published version with the program zip attached', or that the update page couldn't be reached). The pop-up waits up to a minute for the check.
+
 ## 3.1.0
 - The learned ranking now also uses a hint which side of the crown is up: the picture (a darker middle means looking into the cavity) against how each candidate would have to lie. It agrees with the right file 87 % of the time where both are clear. Each batch judged by a model trained on the other batches: 66 % right first instead of 62 % with the outline alone, and no batch did worse. In the replays no crown was confirmed wrongly.
 - All new measurements are hints: they can shift a candidate a little but never rule a file out, and where the learned ranking picks another case than the outline alone, that case is shown to be checked. The outline matching still does most of the work.
