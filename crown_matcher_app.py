@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.9.8"  # the interface checks it carries the same number
+VERSION = "2.10.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -88,7 +88,7 @@ STOP_KEY = secrets.token_urlsafe(16)  # lets a newer copy of the program close t
 DISPLAY_MAX = 2200                 # longest side of the image sent to the viewer
 
 DEFAULT_STL_DIR = "Z:\\Core Files Alpha\\Milled Cases"
-SETTINGS_VERSION = 5
+SETTINGS_VERSION = 6
 
 DEFAULTS = {
     "photo": "", "stl_dirs": [], "reports_dir": "",  # no STL folder until one is chosen (then remembered)
@@ -96,8 +96,8 @@ DEFAULTS = {
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
     "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": True, "anatomy": True,
-    "train_both_sides": True, "train_side_shots": True, "tours_done": {}, "lock_focus": False, "marker_checked": False,
-    "skip_holidays": True, "age_counts": {}, "files_per_day": 0.0, "guide_lines": True,
+    "train_both_sides": True, "train_side_shots": True, "tours_done": {}, "marker_checked": False,
+    "skip_holidays": True, "age_counts": {}, "files_per_day": 0.0, "guide_lines": False,
     "train_dir": str(Path.home() / "Documents" / "Crown Matcher training"),
     "background": "auto", "scale_mode": "mat", "px_per_mm": 8.0,
     "mat_w": cm.MAT_W, "mat_h": cm.MAT_H, "marker": 30.0, "margin": 12.0,
@@ -131,6 +131,8 @@ def load_settings():
         # the experimental options are reset, so this version's defaults apply once
         if _norm_path(saved.get("stl_dir")) in OLD_STL_DEFAULTS:
             saved.pop("stl_dir", None)
+        if (saved.get("v") or 0) < 6:
+            saved.pop("guide_lines", None)  # now off by default
         if (saved.get("v") or 0) < 5:
             saved.pop("live_eliminate", None)  # now on by default (files leave only after two new crowns)
         if (saved.get("v") or 0) < 4:
@@ -142,7 +144,7 @@ def load_settings():
     out = dict(DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS})
     out["stl_dirs"] = [str(d).replace("\\\\", "\\") for d in (out.get("stl_dirs") or []) if str(d).strip()]
     cm.SKIP_HOLIDAYS = bool(out.get("skip_holidays", True))
-    lv.LOCK_FOCUS = bool(out.get("lock_focus", False))  # off: the camera keeps focusing by itself
+    lv.LOCK_FOCUS = bool(out.get("live_lock", True))  # Calibrate focuses on the marker and keeps focus and exposure
     cm.SMART_AGES = learned_ages(out.get("age_counts") or {})
     return out
 
@@ -1069,7 +1071,8 @@ TRAIN_LOCK = threading.Lock()
 SAMPLE_HEADER = ["time", "picture", "program said", "right case", "program right", "program's file",
                  "outline difference", "lead", "crown length mm", "pixels per mm", "size base", "kind",
                  "right case in the dates", "rank of right case", "closest 5", "files in the dates", "position", "dates",
-                 "view", "crop x", "crop y", "crop w", "crop h", "frame w", "frame h", "empty surface", "closest 10"]
+                 "view", "crop x", "crop y", "crop w", "crop h", "frame w", "frame h", "empty surface", "closest 10",
+                 "confidence", "dates chosen", "smart dates", "right file date", "right file age (workdays)"]
 
 
 def write_sample(root, row):
@@ -1111,6 +1114,18 @@ def save_crown_crop(root, name, frame, e, sess, margin_mm=12.0):
         cm.imwrite(root / "pictures" / empty, cv2.cvtColor(sess.bg_lab, cv2.COLOR_LAB2BGR), 92)
     TRAIN["empty"] = {"folder": str(root), "t": time.time(), "ppm": sess.px_per_mm, "name": empty}
     return (x0, y0, x1 - x0, y1 - y0, W, H), empty
+
+
+def date_facts(e, truth, pool):
+    """For improving Smart: how sure the program was, the dates chosen, the dates Smart would
+    pick, and the date and age (in workdays) of the right case's file."""
+    conf = cm.confidence(e.get("diff"), e.get("margin") or 0, (e.get("length") or 0) > 15) if e.get("case") else 0
+    chosen = PREP.key[1].replace("..", " to ") if PREP.key else ""
+    s0, s1 = cm.default_range()
+    files = [c.file for c in pool if c.case == truth]
+    d = next((PREP.mtimes.get(f) or EXTRA.mtimes.get(f) for f in files if (PREP.mtimes.get(f) or EXTRA.mtimes.get(f))), None)
+    age = next((file_age(f) for f in files if file_age(f) is not None), "")
+    return [conf, chosen, f"{s0} to {s1}", str(d) if d else "", age]
 
 
 def top10(e):
@@ -1193,7 +1208,7 @@ def train_answer(body):
                     copied.append(c.file)
         position = crown_position(snap, [paths[c.file] for c in pool_now if c.case == truth and c.file in paths]) if truth != "nofile" else ""
         with TRAIN_LOCK:
-            write_sample(root, row_head + [rank, top, n_files, position, dk, "first side", *crop, empty, top10(snap)])
+            write_sample(root, row_head + [rank, top, n_files, position, dk, "first side", *crop, empty, top10(snap)] + date_facts(snap, truth, pool_now))
         if copied:
             JOB.say(line=f"Training: copied {', '.join(copied)}")
     threading.Thread(target=slow_part, daemon=True).start()
@@ -1262,7 +1277,8 @@ def train_extra(body):
                                  round(ranked[0][1], 3) if ranked else "", round(lead, 3) if ranked else "", e["length"],
                                  round(sess.px_per_mm, 2), round(sess.scale_corr, 3), "", "", rank,
                                  "; ".join(f"{c.case} {v:.3f}" for c, v in ranked[:5]), len(sess.pool_all), "", date_kind(),
-                                 view, *crop, empty, top10(e)])
+                                 view, *crop, empty, top10(e),
+                                 cm.confidence(ranked[0][1], lead, e["length"] > 15) if ranked else 0])
     JOB.say(line=f"Training: {name} saved ({view}; program's first answer for this view: {said or 'no file'})")
     return dict({"saved": name, "said": said}, **train_size())
 

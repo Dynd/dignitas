@@ -69,7 +69,6 @@ The program always starts in photo mode. Your choices (look, folders, camera, op
 - **Experimental options, both off by default:**
   - *Shade matching* compares each crown's colour with the shade in the file name.
   - *Nesting reports* limits candidates to parts listed in nesting report PDFs (see below).
-- **Background:** automatic (default), matte, or carbon fibre.
 - **Scale:** marker board, or a fixed camera.
 - **Board size**, only used if you turn off measuring the board from the markers.
 
@@ -111,11 +110,14 @@ A case can have several crowns, one STL file each, e.g. `A1 1 1929662.stl` and `
 
 ## Camera focus
 
+**Lock focus and exposure** (Advanced, on): Calibrate first finds the marker, then steps the camera's focus and keeps the setting at which the marker is sharpest - so the focus is on the mat, never on a carpet or the room behind it, which autofocus sometimes picks. A camera whose focus can't be set keeps focusing by itself. Off: the camera adjusts focus and exposure by itself.
+
+
 By default the camera keeps focusing by itself; Calibrate locks only exposure and white balance. A hand in the picture can pull the focus, so a still picture is only matched once the marker (always in view, always sharp-edged) is sharp again - the program waits up to 3 seconds, showing "Focusing". **Lock focus after Calibrate** (Advanced, off) locks the focus too, for cameras whose focus wanders.
 
 ## Photo mode surface
 
-Lay the crowns on the black mat or the carbon fibre board, with the four markers on it. On a patterned surface (wood grain, print, scratches) far more objects than crowns are found; the notice then says so.
+Lay the crowns on a plain, dark mat with the four markers on it. On a patterned surface (wood grain, print, scratches) far more objects than crowns are found; the notice then says so.
 
 ## Marker size (first run)
 
@@ -139,7 +141,7 @@ When switched on (Advanced → Experimental), a crown's colour helps break ties 
 
 ## Guide box
 
-In live and training mode a thin black box marks the middle of the camera picture (the middle ninth). Place crowns inside it: there the lens distorts least and the perspective effect (higher crowns looking larger) is smallest. Switch it off under Advanced → Guide box.
+Off by default (Advanced → Guide box). When on, in live and training mode a thin black box marks the middle of the camera picture (the middle ninth). Place crowns inside it: there the lens distorts least and the perspective effect (higher crowns looking larger) is smallest. Switch it off under Advanced → Guide box.
 
 ## Selecting crowns in photo mode
 

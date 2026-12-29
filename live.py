@@ -36,7 +36,7 @@ FOCAL_PX = 1370.0  # the IPEVO's focal length in pixels at 4K, fitted on the sec
 
 
 # ---------------------------------------------------------------- frame sources
-LOCK_FOCUS = False  # Advanced "Lock focus after Calibrate" (off: the camera keeps focusing by itself)
+LOCK_FOCUS = True  # Advanced "Lock focus and exposure": Calibrate focuses on the marker and keeps that focus
 
 
 class CameraSource:
@@ -92,6 +92,75 @@ class CameraSource:
     def autofocus(self, on):
         self._later(lambda: self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1 if on else 0))
 
+    def focus_on(self, box, done):
+        """Focus on the marker: step the focus through its range, measure how sharp the marker is
+        at each step, then go back to the sharpest and keep it. The marker lies on the mat, so the
+        focus lands on the mat - never on a carpet, a desk or a wall behind it, which autofocus
+        sometimes picks. `done(ok)` is called at the end; ok is False when the camera doesn't let
+        its focus be set (then autofocus stays on). Runs between pictures, on the reading thread."""
+        self._sweep = {"box": [int(v) for v in box], "done": done, "plan": None, "i": 0, "scores": [], "t": time.time() + 0.6}
+        self._later(lambda: self._sweep_start())
+
+    def _sweep_start(self):
+        sw = getattr(self, "_sweep", None)
+        if not sw:
+            return
+        pos = None
+        try:
+            pos = self.cap.get(cv2.CAP_PROP_FOCUS)  # where autofocus is now (if the driver says)
+            self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+        except cv2.error:
+            pass
+        lo, hi = self.focus_range
+        if pos is not None and pos > lo:
+            span = max(30.0, 0.25 * (hi - lo))
+            sw["plan"] = list(np.linspace(max(lo, pos - span), min(hi, pos + span), 9))
+        else:
+            sw["plan"] = list(np.linspace(lo, hi, 13))
+        sw["refined"] = False
+        self._sweep_set(sw["plan"][0])
+
+    def _sweep_set(self, v):
+        try:
+            self.cap.set(cv2.CAP_PROP_FOCUS, float(v))
+        except cv2.error:
+            pass
+        self._sweep["t"] = time.time() + 0.35  # let the lens move before measuring
+
+    def _sweep_step(self, frame):
+        sw = self._sweep
+        if sw["plan"] is None or time.time() < sw["t"]:
+            return
+        x0, y0, x1, y1 = sw["box"]
+        crop = frame[max(0, y0):max(0, y1), max(0, x0):max(0, x1)]
+        sh = float(cv2.Laplacian(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()) if crop.size else 0.0
+        sw["scores"].append((sh, sw["plan"][sw["i"]]))
+        sw["i"] += 1
+        if sw["i"] < len(sw["plan"]):
+            self._sweep_set(sw["plan"][sw["i"]])
+            return
+        best = max(sw["scores"])
+        worst = min(s_ for s_, _ in sw["scores"])
+        if not sw["refined"] and best[0] > 0 and (best[0] - worst) / best[0] > 0.15:
+            step = abs(sw["plan"][1] - sw["plan"][0]) if len(sw["plan"]) > 1 else 10
+            sw["plan"], sw["i"], sw["refined"] = list(np.linspace(best[1] - step, best[1] + step, 7)), 0, True
+            self._sweep_set(sw["plan"][0])
+            return
+        ok = best[0] > 0 and (best[0] - worst) / best[0] > 0.15
+        if ok:
+            self._sweep_set(best[1])  # the sharpest marker: keep it
+        else:
+            try:
+                self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)  # focus can't be set on this camera: leave it to the camera
+            except cv2.error:
+                pass
+        self.focus_found = best[1] if ok else None
+        done, self._sweep = sw["done"], None
+        try:
+            done(ok)
+        except Exception:
+            pass
+
     def focus_then_lock(self, seconds=2.5):
         """Let the camera focus by itself for a moment, then lock focus, exposure and colour."""
         self.autofocus(True)
@@ -105,10 +174,11 @@ class CameraSource:
         and set back after autofocus is switched off: many drivers otherwise jump back to an old
         manual focus position the moment autofocus goes off (the "snap" out of focus). Reading the
         current exposure and setting it back switches DirectShow cameras to manual at today's value."""
-        if not LOCK_FOCUS and focus is None:
-            # Default: exposure and white balance are locked, focus is left to the camera. Some
-            # drivers can't hold a found focus when autofocus goes off (it "snaps" away), and the
-            # program only looks at still pictures, by which time autofocus has settled.
+        found = getattr(self, "focus_found", None)
+        native = found if (found is not None and LOCK_FOCUS and focus is None) else None  # found on the marker (camera's own units)
+        if focus is None and native is None:
+            # Exposure and white balance are locked; focus stays with the camera until Calibrate
+            # has focused on the marker (see focus_on) - autofocus alone can pick the background.
             for prop, val in ((cv2.CAP_PROP_AUTOFOCUS, 1), (cv2.CAP_PROP_AUTO_WB, 0)):
                 try:
                     self.cap.set(prop, val)
@@ -133,7 +203,12 @@ class CameraSource:
                 self.cap.set(prop, val)
             except cv2.error:
                 pass
-        if focus is None and pos is not None and pos > 0:
+        if native is not None:
+            try:
+                self.cap.set(cv2.CAP_PROP_FOCUS, float(native))
+            except cv2.error:
+                pass
+        elif focus is None and pos is not None and pos > 0:
             try:
                 self.cap.set(cv2.CAP_PROP_FOCUS, pos)
             except cv2.error:
@@ -157,6 +232,8 @@ class CameraSource:
     def read(self):
         self._run_cmds()
         ok, frame = self.cap.read()
+        if ok and getattr(self, "_sweep", None):
+            self._sweep_step(frame)
         if ok:
             self._last = frame
             if getattr(self, "_verify_at", None) and time.time() >= self._verify_at:
@@ -546,6 +623,16 @@ class LiveSession:
         if isinstance(self.src, CameraSource):
             self.src.focus_then_lock(2.5)
             time.sleep(3.2)  # wait for the focused, locked picture
+            if LOCK_FOCUS:
+                self.calibrate()  # find the marker first, then focus on it
+                result = {}
+                self.src.focus_on(self.marker_boxes[0], lambda ok: result.setdefault("ok", ok))
+                t0 = time.time()
+                while "ok" not in result and time.time() - t0 < 20:
+                    time.sleep(0.1)
+                self.focus_note = ("focused on the marker" if result.get("ok") else
+                                   "this camera keeps focusing by itself")
+                time.sleep(0.5)  # a picture at the final focus
         ppm = self.calibrate()
         n = self.crowns_in_view(self.frame)
         if n:
@@ -767,6 +854,7 @@ class LiveSession:
             self._marker_check = now
             half = cv2.resize(f, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
             obs = cm.detect_markers(half)
+            self._marker_covered = self._marker_has_something(f)
             if obs:
                 sides = [np.mean([np.linalg.norm(c[k] - c[(k + 1) % 4]) for k in range(4)]) * 2 for c in obs.values()]
                 self._marker_seen, self._marker_ppm = now, float(np.mean(sides) / self.marker_mm)
@@ -787,7 +875,7 @@ class LiveSession:
                 add("Recalibrate", "alert", f"The marker looks {abs(off) * 100:.0f} % {'bigger' if off > 0 else 'smaller'} than when the "
                         "program was calibrated: the camera has moved or zoomed, so crown sizes are off.",
                         "Clear the surface and press Calibrate.")
-        elif now - getattr(self, "_started_t", now) > 8:
+        elif now - getattr(self, "_started_t", now) > 8 and not getattr(self, "_marker_covered", False):
             add("Marker", "warn", "The printed marker isn't visible (moved, covered or out of view). Matching uses the scale from "
                     "the last calibration, which is only right if the camera hasn't moved since.",
                     "Put the marker back flat in a corner of the view, fully visible. If the camera was moved, press Calibrate.")
@@ -823,6 +911,12 @@ class LiveSession:
         if getattr(self, "_marker_shift", 0.0) > 6.0 and seen and now - seen < 8:
             add("Camera moved", "warn", f"The marker is {self._marker_shift:.0f} mm away from where it was at Calibrate: the camera (or the mat) has moved, "
                 "so the learned empty surface no longer fits.", "Clear the surface and press Calibrate.")
+        # a crown (or anything) lying on the marker: the marker can't be read and the crown is ignored
+        with self.lock:
+            on_marker = any(e.get("_on_marker") for e in self.tracks)
+        if self.marker_boxes and (on_marker or getattr(self, "_marker_covered", False)):
+            add("Crown on marker", "warn", "Something lies on the marker, so the marker can't be read properly and that crown is left out.",
+                "Take the crown off the marker, or move the marker to another corner and press Calibrate.")
         # crowns touching: one outline that fits no file and has two deep dents, like two crowns side by side
         with self.lock:
             looks = [(e.get("contour"), e.get("diff"), e.get("status")) for e in self.tracks]
@@ -838,7 +932,7 @@ class LiveSession:
             # two crowns touch at a narrow contact; a bridge's units are joined by a wide connector
             pts = [cnt[d[2]][0].astype(float) for d in deep]
             neck = min((np.linalg.norm(a - b) for k, a in enumerate(pts) for b in pts[k + 1:]), default=99.0) / self.px_per_mm
-            if len(deep) >= 2 and neck < 3.0 and cv2.contourArea(cnt) / self.px_per_mm ** 2 > 60:
+            if len(deep) >= 2 and neck < 1.8 and cv2.contourArea(cnt) / self.px_per_mm ** 2 > 60:  # a bridge's connector is wider
                 add("Crowns touching", "warn", "Two crowns seem to touch: their outlines run together, so neither can be matched.",
                     "Move the crowns apart so there is a little space around each.")
                 break
@@ -945,6 +1039,9 @@ class LiveSession:
         if surface.shape != flat.shape:
             surface = cv2.resize(surface.astype(np.uint8), (flat.shape[1], flat.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
         blobs = ((flat > 40) & surface).astype(np.uint8)
+        for (mx0, my0, mx1, my1) in self.marker_boxes:  # the marker belongs in the empty picture: never painted out
+            pad = (mx1 - mx0) * 0.15
+            blobs[int(max(0, (my0 - pad) * lo)):int((my1 + pad) * lo), int(max(0, (mx0 - pad) * lo)):int((mx1 + pad) * lo)] = 0
         blobs = cv2.dilate(cv2.morphologyEx(blobs, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)), disk(5))
         n, labels, st, _ = cv2.connectedComponentsWithStats(blobs)
         for i in range(1, n):
@@ -968,6 +1065,13 @@ class LiveSession:
         self.learn_background(self.empty_frames)
 
     def _find_surface(self, L):
+        """The work surface: the mat the marker lies on. With a marker known, the mat is grown
+        from the area right around the marker - similar brightness and just as smooth - so a
+        carpet, a desk, a wheel or anything else around the mat is left out. Without a marker
+        yet: the largest smooth area of the picture."""
+        mat = self._mat_from_marker(L)
+        if mat is not None:
+            return mat
         lo = 2.5 / self.px_per_mm if self.px_per_mm else 0.3
         small = cv2.resize(L, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA).astype(np.float32)
         hp = np.abs(small - cv2.GaussianBlur(small, (0, 0), 1.5))
@@ -990,6 +1094,56 @@ class LiveSession:
         cv2.drawContours(filled, cnts, -1, 1, -1)
         filled = cv2.erode(filled, disk(5)) > 0  # keep a few mm off the surface's edge
         return filled, lo
+
+    def _marker_has_something(self, f):
+        """Something lying on the marker: part of its box clearly differs from the empty mat
+        picture (the marker's own black and white squares are in that picture too)."""
+        if not self.marker_boxes or self.bg_lab is None:
+            return False
+        x0, y0, x1, y1 = (int(v) for v in self.marker_boxes[0])
+        if self.bg_lab.shape[:2] != f.shape[:2]:
+            return False
+        a = cv2.cvtColor(f[max(0, y0):y1, max(0, x0):x1], cv2.COLOR_BGR2LAB)[..., 0].astype(np.int16)
+        b = self.bg_lab[max(0, y0):y1, max(0, x0):x1, 0].astype(np.int16)
+        if a.size == 0:
+            return False
+        diff = cv2.GaussianBlur(np.abs(a - b).astype(np.uint8), (0, 0), 3)
+        return float(np.mean(diff > 45)) > 0.015  # a crown covers only a few % of the marker's box
+
+    def _mat_from_marker(self, L):
+        if not self.marker_boxes or not self.px_per_mm:
+            return None
+        lo = 2.5 / self.px_per_mm
+        small = cv2.resize(L, None, fx=lo, fy=lo, interpolation=cv2.INTER_AREA).astype(np.float32)
+        H, W = small.shape
+        blur = cv2.GaussianBlur(small, (0, 0), 2.0)
+        tex = cv2.blur(np.abs(small - cv2.GaussianBlur(small, (0, 0), 1.5)), (15, 15))
+        x0, y0, x1, y1 = (v * lo for v in self.marker_boxes[0])
+        cx, cy, side = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0)
+        yy, xx = np.mgrid[0:H, 0:W]
+        d = np.maximum(np.abs(xx - cx), np.abs(yy - cy))
+        ring = (d > 0.75 * side) & (d < 1.4 * side)
+        if ring.sum() < 30:
+            return None
+        ref_L, ref_tex = float(np.median(blur[ring])), float(np.median(tex[ring]))
+        # mostly the texture tells the mat from its surroundings; brightness only rules out what is
+        # clearly different (a mat is often lit more on one side than the other)
+        like = (np.abs(blur - ref_L) < max(30.0, 0.5 * ref_L)) & (tex < max(2.5 * ref_tex, ref_tex + 2.0))
+        like |= d <= 0.75 * side  # the marker itself lies on the mat
+        disk = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        like = cv2.morphologyEx(like.astype(np.uint8), cv2.MORPH_OPEN, disk(2))
+        like = cv2.morphologyEx(like, cv2.MORPH_CLOSE, disk(12))
+        n, lab, st, _ = cv2.connectedComponentsWithStats(like)
+        seed = lab[int(np.clip(cy, 0, H - 1)), int(np.clip(cx, 0, W - 1))]
+        if seed == 0 or st[seed, 4] < 0.08 * H * W:
+            return None  # the mat couldn't be told apart: fall back to the largest smooth area
+        mat = (lab == seed).astype(np.uint8)
+        cnts, _ = cv2.findContours(mat, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        filled = np.zeros_like(mat)
+        cv2.drawContours(filled, cnts, -1, 1, -1)  # crowns lying on the mat are part of it
+        b = max(3, int(0.02 * W))
+        filled[:b], filled[-b:], filled[:, :b], filled[:, -b:] = 0, 0, 0, 0
+        return cv2.erode(filled, disk(5)) > 0, lo
 
     @staticmethod
     def _change(lab_f, lab_bg, drift=(0.0, 0.0, 0.0)):
@@ -1545,6 +1699,8 @@ class LiveSession:
             return None
         out = {k: v for k, v in e.items() if k not in ("views", "contour", "centre") and not k.startswith("_")}
         out["views"] = len(e.get("views") or [])  # how many sides have been seen
+        # how likely the shown case is right, in % (0 for "no file") - kept for every crown
+        out["conf"] = cm.confidence(e.get("diff"), e.get("margin") or 0, (e.get("length") or 0) > 15) if e.get("case") else 0
         return out
 
     def state(self):
@@ -1617,10 +1773,6 @@ class LiveSession:
             org = (x, max(28, y - 12))
             cv2.putText(img, label, org, cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 7)
             cv2.putText(img, label, org, cv2.FONT_HERSHEY_SIMPLEX, 1.0, k, 2)
-            if e.get("case"):
-                row = f"row {e['case'][-3]}xx"
-                cv2.putText(img, row, (x, y + h + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 6)
-                cv2.putText(img, row, (x, y + h + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
         for (x0, y0, x1, y1) in self.marker_boxes:
             cv2.rectangle(img, (int(x0 * scale), int(y0 * scale)), (int(x1 * scale), int(y1 * scale)), (120, 120, 120), 1)
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 78])

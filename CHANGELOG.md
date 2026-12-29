@@ -2,6 +2,20 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.10.0
+- Focus: Calibrate now focuses on the marker itself. It steps the camera's focus, measures how sharp the marker is at each step and keeps the sharpest - so the focus lands on the mat, not on a carpet or the room behind it, which autofocus sometimes picked. 'Lock focus and exposure' (Advanced, on) and 'Lock focus after Calibrate' are now one option. A camera whose focus can't be set keeps focusing by itself.
+- Live and training mode: the work surface is now the mat the marker lies on - grown from the area around the marker (just as smooth, similar brightness) - so a carpet, a desk or a wheel around the mat is ignored instead of read as a crown.
+- Live mode: a confidence meter for the crown(s) under the camera replaces the counts above Recent crowns: from red (no file, 0 %) to bright green (100 %). Every crown's confidence is kept, and training mode records it in samples.csv.
+- New camera check: 'Crown on marker' when something lies on the marker (take it off, or move the marker and press Calibrate).
+- 'Crowns touching' no longer shows for a bridge: only a really narrow contact between two crowns counts.
+- Live mode: when several crowns in a row find no file (or only a very weak match) while the dates are Manual, a message says the dates may be why.
+- Training mode records the confidence, the dates chosen, the dates Smart would pick, and the right file's date and age in workdays - to keep checking and improving Smart.
+- Inches: the marker size can be typed with a fraction (1 1/2, 1 15/32); the marker window shows what it understood in inches and mm.
+- No 'row' label under crowns on the camera picture or in the live answer any more.
+- Advanced, reordered: units and marker first, then the tick options, camera resolution, the look, the audit folder at the bottom, and Experimental folded away in its own section (closed by default). The guide box is off by default.
+- Browse buttons are greyed out until the Windows dialog has opened and closed (it can take a while on network drives), so it can't open several times. Start camera pulses until the camera runs; Match crowns pulses after taking a photo.
+- Texts: no mention of a carbon fibre board; 'Answers appear on the right as soon as the crown is still' and 'It's saved in the output folder under Camera photos' are gone.
+
 ## 2.9.8
 - The marker size window has its own Print markers button, for stations that don't have markers yet (print at 100 %, cut one out, measure it and enter the size), and a mm / inches switch, which sets the units for the whole program.
 
