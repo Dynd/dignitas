@@ -1129,7 +1129,7 @@ def rescale_detections(dets, scale, offset_mm, ppm=PPM):
     return out
 
 
-def shape_scores(dets, lib, top_k=8, min_iou=0.80, progress=None):
+def shape_scores(dets, lib, top_k=8, min_iou=0.80, progress=None, details=None):
     """Outline difference of every crown with its most likely files, in mm (lower is better),
     scaled for size so a bridge and a single crown are judged alike. Fast: outline signatures
     pick the best resting pose, rotation and the top_k files per crown; only those get the
@@ -1137,6 +1137,14 @@ def shape_scores(dets, lib, top_k=8, min_iou=0.80, progress=None):
     D = np.array([d.shape.sig for d in dets])
     P, owner, shapes = _pose_table(lib)
     R, pose, rot = _rms_matrix(D, P, owner, len(lib))
+    if details is not None:  # per pose: its likelihood and the crown's outline height in it
+        first = {}
+        for k, o in enumerate(owner):
+            first.setdefault(int(o), k)
+        pinfo = []
+        for j, c in enumerate(lib):
+            for n, (pr, _) in enumerate(c.poses):
+                pinfo.append((float(pr), float(c.heights[n]) if n < len(c.heights) else 3.0))
     S = np.full((len(dets), len(lib)), np.inf)
     mm = np.full((len(dets), len(lib)), np.inf)
     for i, d in enumerate(dets):
@@ -1154,6 +1162,11 @@ def shape_scores(dets, lib, top_k=8, min_iou=0.80, progress=None):
             diff = 0.5 * (R[i, j] + dist)               # radial + boundary difference, mm
             mm[i, j] = diff
             S[i, j] = diff / max(1.0, sh.length / 12.0)   # mm for a single crown, eased for long bridges
+            if details is not None:
+                pr, ph = pinfo[pose[i, j]]
+                details[(i, int(j))] = dict(R=float(R[i, j]), dist=float(dist), iou=float(iou),
+                                            area=float(d.shape.area / sh.area), dlen=float(d.shape.length - sh.length),
+                                            dwid=float(d.shape.width - sh.width), prob=pr, height=ph, length=float(sh.length))
     return S, mm
 
 
@@ -1329,8 +1342,11 @@ def judge(S, shapes, pool, ok_diff, ok_margin, nviews=None, Ccol=None, w_color=0
     nviews = nviews or [1] * n
     if n == 0:
         return []
-    cost = np.where(np.isfinite(S), S + (w_color * Ccol if Ccol is not None else 0.0)
-                    + (np.asarray(prior)[None, :] if prior is not None else 0.0), 10.0)
+    pr = 0.0
+    if prior is not None:
+        pr = np.asarray(prior, float)
+        pr = pr[None, :] if pr.ndim == 1 else pr
+    cost = np.where(np.isfinite(S), S + (w_color * Ccol if Ccol is not None else 0.0) + pr, 10.0)
     nf = len(pool)
     unm = np.array([unmatched_cost(sh, nv) for sh, nv in zip(shapes, nviews)])
     full = np.hstack([cost, np.repeat(unm[:, None], n, axis=1)])
@@ -1372,11 +1388,84 @@ def puck_prior(pool, puck_of, sure_files, bonus=0.03, min_sure=2):
     return np.array([-bonus if puck_of.get(c.file.lower()) in active else 0.0 for c in pool])
 
 
-def score_crowns(dets, pool, progress=None):
+# ---------------------------------------------------------------- learned ranking
+# Trained on every training answer so far (399 crowns from 9 batches, the right case among the
+# closest 10 for 321): which of a crown's closest candidates is the right one, from everything
+# measured about each - the outline difference, how far behind the best it is, the signature
+# fit, the boundary distance, the overlap, area and size agreement, how likely the resting
+# position is, the crown's height in it and whether the case has several crowns. Each batch
+# judged by a model trained on the other batches: 64-65 % right first instead of 62 %, and no
+# batch did worse. Retrained as new training batches come in (train_rank.py).
+RANK_W = [-1.0528, -1.222, -0.6109, -0.744, -0.7113, 0.6846, 0.0321, 0.0145, 0.1968, -0.1641, -0.0956]
+RANK_MU = [0.1681, 0.0625, 0.1005, 0.0646, 0.0643, 0.0259, 0.3827, 0.3215, -1.7055, 3.142, 0.2543]
+RANK_SD = [0.0783, 0.0674, 0.1632, 0.091, 0.0372, 0.0261, 0.418, 0.3251, 1.3588, 0.9878, 0.4355]
+RANK_TOP, RANK_MAX_SHIFT = 8, 0.05
+
+
+def learned_adjust(cands):
+    """cands: [(file index, outline difference, measurements, files of its case)] for one crown,
+    closest first. Returns {file index: extra cost}: the learned ranking turned into outline
+    units (one unit of the learned score = what the outline difference alone would mean), the
+    closest file keeping its cost, and never moving a file by more than RANK_MAX_SHIFT."""
+    c = cands[:RANK_TOP]
+    if len(c) < 2:
+        return {}
+    S0 = c[0][1]
+    Rb = min(m["R"] for _, _, m, _ in c)
+    Db = min(m["dist"] for _, _, m, _ in c)
+    F = np.array([[S, S - S0, m["R"] - Rb, m["dist"] - Db, 1 - m["iou"], abs(np.log(max(m["area"], 1e-3))),
+                   abs(m["dlen"]), abs(m["dwid"]), np.log(max(m["prob"], 1e-3)), m["height"], float(nf > 1)]
+                  for _, S, m, nf in c])
+    sc = ((F - np.array(RANK_MU)) / np.array(RANK_SD)) @ np.array(RANK_W)
+    k = RANK_SD[0] / abs(RANK_W[0])
+    cost = -sc * k
+    out = {}
+    for n, (j, S, _, _) in enumerate(c):
+        adj = (cost[n] - S) - (cost[0] - S0)
+        out[j] = float(np.clip(adj, -RANK_MAX_SHIFT, RANK_MAX_SHIFT))
+    return out
+
+
+def judge_learned(S, shapes, pool, ok_diff, ok_margin, nviews=None, Ccol=None, w_color=0.0, prior=None, learned=None):
+    """cm.judge, with the learned ranking choosing between close candidates - but never making
+    anything automatic that wasn't before: where it agrees with the outline alone, the result
+    is exactly as before; where it picks another case, that case is shown to be checked."""
+    base = judge(S, shapes, pool, ok_diff, ok_margin, nviews=nviews, Ccol=Ccol, w_color=w_color, prior=prior)
+    if learned is None or not np.any(learned):
+        return base
+    pr = learned if prior is None else learned + (np.asarray(prior)[None, :] if np.ndim(prior) == 1 else prior)
+    lrn = judge(S, shapes, pool, ok_diff, ok_margin, nviews=nviews, Ccol=Ccol, w_color=w_color, prior=pr)
+    out = []
+    for b, l in zip(base, lrn):
+        if l["cand"] == b["cand"] or l["cand"] is None:
+            out.append(b)
+        else:
+            out.append(dict(l, status="review", learned=True))
+    return out
+
+
+def learned_prior(S, details, lib):
+    """The learned ranking for a set of crowns as extra costs (same shape as S, 0 elsewhere)."""
+    P = np.zeros_like(S)
+    nfiles = {}
+    for c in lib:
+        nfiles[c.case] = nfiles.get(c.case, 0) + 1
+    for i in range(S.shape[0]):
+        order = [int(j) for j in np.argsort(S[i]) if np.isfinite(S[i, j]) and (i, int(j)) in details][:RANK_TOP]
+        adj = learned_adjust([(j, float(S[i, j]), details[(i, j)], nfiles.get(lib[j].case, 1)) for j in order])
+        for j, a in adj.items():
+            P[i, j] = a
+    return P
+
+
+def score_crowns(dets, pool, progress=None, learned=None):
     """Outline difference of every crown with every file (shape_scores). A crown that may carry a
     sprue leftover is also compared without it, and each file gets the better of the two: a real
     stub no longer spoils the match, and a feature mistaken for a stub costs nothing."""
-    S, mm = shape_scores(dets, pool, progress=progress)
+    details = {} if learned is not None else None
+    S, mm = shape_scores(dets, pool, progress=progress, details=details)
+    if learned is not None:  # the learned ranking, from what was measured for each crown's closest files
+        learned["prior"] = learned_prior(S, details, pool)
     alt = [k for k, d in enumerate(dets) if getattr(d, "alt_shape", None) is not None]
     if alt:
         dd = [Detection(dets[k].idx, dets[k].contour, dets[k].alt_shape, dets[k].lab) for k in alt]
@@ -1447,7 +1536,8 @@ def second_look(base_ranked, extra_ranked, shape, ok_diff, ok_margin, n_crowns=1
     rivals = [v for x, v in base_ranked if x.case != c.case] + [v for x, v in extra_ranked[1:] if x.case != c.case]
     lead = (min(rivals) if rivals else unmatched_cost(shape, nviews)) - e
     lim_d, lim_m = crown_limits(ok_diff, ok_margin, shape, n_crowns, nviews)
-    return c, e, lead, ("ok" if e <= lim_d and lead >= lim_m else "review")
+    # a file from outside the dates must lead twice as clearly before it's taken without a check
+    return c, e, lead, ("ok" if e <= lim_d and lead >= 2 * lim_m else "review")
 
 
 def confidence(diff, lead, long_piece=False):
@@ -1574,24 +1664,27 @@ def run_matching(dets, lib, refs=None, w_color=0.25, ok_diff=0.18, ok_margin=0.0
             size.c0 = c0
     info = {"scale": round(size.c0, 3), "offset_mm": 0.0}
     pool = scaled_pool(lib, size)
-    S, _ = score_crowns(dets, pool, progress=lambda k, n: say(f"Comparing crown {k} of {n} with the files", 0.15 + 0.6 * k / max(n, 1)))
+    learned = {}
+    S, _ = score_crowns(dets, pool, progress=lambda k, n: say(f"Comparing crown {k} of {n} with the files", 0.15 + 0.6 * k / max(n, 1)),
+                        learned=learned)
+    LP = learned.get("prior")
     say("Working out the best match for every crown", 0.8)
     shapes = [d.shape for d in dets]
     as_dict = lambda res: {r: (j["cand"], j["diff"], j["margin"]) if j["cand"] is not None else None for r, j in enumerate(res)}
     learned = {}
     Ccol, wc = np.zeros_like(S), 0.0
     if use_color:  # experimental: the same live shade baseline as live mode, learned from this board
-        first = judge(S, shapes, pool, ok_diff, ok_margin)
+        first = judge_learned(S, shapes, pool, ok_diff, ok_margin, learned=LP)
         base = ShadeBaseline()
         for r, j in enumerate(first):
             if j["cand"] is not None and j["status"] == "ok" and confidence(S[r, j["cand"]], j["margin"], shapes[r].length > 15) >= 90:
                 base.add(lib[j["cand"]].shade, dets[r].lab)
         Ccol, wc = base.matrix([d.lab for d in dets], lib), 1.0
         learned = {k: np.mean(v, axis=0).tolist() for k, v in base.obs.items()}
-    res = judge(S, shapes, pool, ok_diff, ok_margin, Ccol=Ccol, w_color=wc)
+    res = judge_learned(S, shapes, pool, ok_diff, ok_margin, Ccol=Ccol, w_color=wc, learned=LP)
     prior = puck_prior(pool, puck_of, [pool[j["cand"]].file for j in res if j["status"] == "ok"])
     if prior is not None:  # second look with the pucks the sure matches came from
-        res = judge(S, shapes, pool, ok_diff, ok_margin, Ccol=Ccol, w_color=wc, prior=prior)
+        res = judge_learned(S, shapes, pool, ok_diff, ok_margin, Ccol=Ccol, w_color=wc, prior=prior, learned=LP)
     looked = {}
     if extra:  # second look a few workdays further back, for crowns without a confident match
         unsure = [r for r, j in enumerate(res) if j["status"] != "ok"]
@@ -1701,8 +1794,7 @@ def analyse(img, lib, board_mm=None, marker=30.0, margin=12.0, px_per_mm=None, b
     tex = 1.5 if textured else 0.3
     dets = detect(rect, PPM, keepout, texture_mm=tex, region=region, res=PHOTO_RES)
     say("Preparing the STL outlines for this photo", 0.55)
-    log(f"{len(dets)} crowns found on the board ({'textured' if textured else 'plain'} background, "
-        f"photo {rinfo.get('photo_px_per_mm', '?')} px/mm)")
+    log(f"{len(dets)} crowns found on the board")
     busy = None
     if len(dets) > max(40, 1.4 * len(lib)):
         # far more "crowns" than files: the surface has a pattern (wood grain, print, scratches)

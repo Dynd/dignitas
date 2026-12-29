@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.10.0"  # the interface checks it carries the same number
+VERSION = "2.12.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -88,14 +88,14 @@ STOP_KEY = secrets.token_urlsafe(16)  # lets a newer copy of the program close t
 DISPLAY_MAX = 2200                 # longest side of the image sent to the viewer
 
 DEFAULT_STL_DIR = "Z:\\Core Files Alpha\\Milled Cases"
-SETTINGS_VERSION = 6
+SETTINGS_VERSION = 7
 
 DEFAULTS = {
     "photo": "", "stl_dirs": [], "reports_dir": "",  # no STL folder until one is chosen (then remembered)
     "out_dir": str(Path.home() / "Documents" / "Crown Matcher"),
     "use_shade": False, "use_reports": False, "sensitivity": 50,   # both experimental, off by default
     "units": "mm", "board_auto": True, "auto_zoom": False, "spotlight": True, "theme": "dark", "mode": "static", "horn": True,
-    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_eliminate": True, "anatomy": True,
+    "live_source": "camera:0", "live_res": "3840x2160", "live_px_per_mm": 0.0, "live_lock": True, "live_focus": 21.0, "live_c0": 1.0, "live_c0_setup": {}, "live_eliminate": True, "anatomy": True,
     "train_both_sides": True, "train_side_shots": True, "tours_done": {}, "marker_checked": False,
     "skip_holidays": True, "age_counts": {}, "files_per_day": 0.0, "guide_lines": False,
     "train_dir": str(Path.home() / "Documents" / "Crown Matcher training"),
@@ -131,6 +131,8 @@ def load_settings():
         # the experimental options are reset, so this version's defaults apply once
         if _norm_path(saved.get("stl_dir")) in OLD_STL_DEFAULTS:
             saved.pop("stl_dir", None)
+        if (saved.get("v") or 0) < 7:
+            saved.pop("marker_checked", None)  # ask for the marker size once more (it could be skipped before)
         if (saved.get("v") or 0) < 6:
             saved.pop("guide_lines", None)  # now off by default
         if (saved.get("v") or 0) < 5:
@@ -149,7 +151,7 @@ def load_settings():
     return out
 
 
-SERVER_KEYS = {"age_counts", "files_per_day", "live_c0"}  # kept by the program itself, never overwritten by the screen
+SERVER_KEYS = {"age_counts", "files_per_day", "live_c0", "live_c0_setup"}  # kept by the program itself, never overwritten by the screen
 _SETTINGS_LOCK = threading.Lock()
 
 
@@ -785,8 +787,9 @@ class LiveControl:
                                   log=lambda m: JOB.say(line=m))
             if cfg.get("live_px_per_mm"):
                 sess.px_per_mm = float(cfg["live_px_per_mm"])
-            if cfg.get("live_c0"):
-                sess.scale_corr = float(cfg["live_c0"])  # what this station learned last time
+            if cfg.get("live_c0") and cfg.get("live_c0_setup"):
+                sess.scale_corr = float(cfg["live_c0"])  # what this station learned last time...
+                sess.c0_setup = dict(cfg["live_c0_setup"])  # ...with this camera height and marker (else it starts afresh)
             sess.eliminate = bool(cfg.get("live_eliminate", True)) and not TRAIN.get("active")  # training: every file stays
             sess.use_shade = bool(cfg.get("use_shade", False))  # experimental: live shade baseline
             sess.set_limits(*thresholds(cfg["sensitivity"]))
@@ -817,6 +820,7 @@ class LiveControl:
                                                 log=lambda m: JOB.say(line=m))
                 sess.set_pool(lib)
                 sess.on_sure = learn_age  # surely matched crowns teach Smart how old files usually are
+                sess.file_dates = dict(PREP.mtimes)
                 d0, _ = (date.fromisoformat(x) for x in day.split(".."))
                 e0, e1 = cm.extra_range(d0)
                 want = (tuple(str(x) for x in dirs), range_key(e0, e1))
@@ -826,6 +830,7 @@ class LiveControl:
                         sess.extra_pool = [cm.Candidate(c.file, c.shade, c.case, c.unit, c.nest_id, c.part_id, list(c.poses), list(c.masks), list(c.heights))
                                            for c in EXTRA.lib]
                         JOB.say(line=f"Second look ready: {len(sess.extra_pool)} files from the {cm.EXTRA_WORKDAYS} workdays before the dates")
+                        sess.file_dates = dict(PREP.mtimes, **EXTRA.mtimes)
                         break
                     if self.sess is not sess or EXTRA.key != want or EXTRA.state == "error":
                         break
@@ -839,7 +844,9 @@ class LiveControl:
         with self.lock:
             if self.sess is not None:
                 self.sess.stop()
-                save_settings({"live_c0": round(self.sess.scale_corr, 4)})  # the size correction this station learned
+                if self.sess.px_per_mm:  # the size correction this station learned, and the set-up it belongs to
+                    save_settings({"live_c0": round(self.sess.scale_corr, 4),
+                                   "live_c0_setup": {"ppm": round(self.sess.px_per_mm, 3), "marker": round(self.sess.marker_mm, 2)}})
 
 
 LIVE = LiveControl()
@@ -1348,7 +1355,7 @@ class CameraForPhoto:
                 marker = float(load_settings()["marker"])
                 _, _, _, info = cm.rectify(f, None, None, marker, 12)
                 w, h = info.get("board_mm", [0, 0])
-                msg += f" - board {w:.0f} x {h:.0f} mm, {info.get('photo_px_per_mm', 0):.1f} pixels per mm."
+                msg += f" - board {w:.0f} x {h:.0f} mm."
             except Exception:
                 msg += "."
         else:

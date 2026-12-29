@@ -2,6 +2,28 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 2.12.0
+- Crown Matcher now learns from the training data. A ranking model trained on every answered crown so far (399 crowns from 9 batches) chooses between each crown's closest candidates, using everything measured about them - outline difference, signature fit, boundary distance, overlap, size agreement, how likely the resting position is, the crown's height, cases with several crowns. Judged fairly (each batch by a model trained only on the other batches) it puts the right case first for 64-65 % of crowns instead of 62 %, and no batch did worse. It is retrained as new training batches come in.
+- Safety: the learned ranking only changes which case is shown first. Where it disagrees with the outline alone, the case is shown to be checked; it never makes anything automatic that wasn't before. In the replays no crown was confirmed wrongly. On the board photo (a phone photo, unlike the training pictures) 64 crowns were matched automatically instead of 69 - the others are shown to be checked.
+- Live mode: a new, rarely shown camera check 'Marker size?' - only when, after at least 8 crowns, the crowns still have to be made more than 7 % bigger or smaller. It points to measuring a cut marker.
+
+## 2.11.1
+- Live mode, the recording, the main cause: the station's size correction had been learned with the camera at another height. Replaying the recording with that old correction gave exactly the same wrong answers; with a fresh start, all five crowns were right. The size correction is now tied to the set-up it was learned with (camera height and marker size) and starts afresh when either changes.
+- Smart follows the crowns within a session: when crowns keep being found in files from before its dates (in the recording they were from 22-23 Dec while Smart, correctly for a Tuesday after Christmas, picked 24 and 28 Dec), Smart now takes those days in by itself and stays Smart.
+- Remove confirmed files from the list can no longer block a right match: a crown that clearly fits a file taken out earlier (a re-check, or an earlier crown that took the file by mistake) still gets it, shown as 'already matched to an earlier crown - check it'.
+- No pixels per mm anywhere on screen. 'Too far' only shows when the camera is extremely far away; the 'Camera too far' check from 2.11.0 is gone (the marker already handles the distance). 'Too dark' stays.
+
+## 2.11.0
+- Live mode, the recording: no more 'no file' crowns where there is none. Bright spots on the mat (at its edge, next to the stand, the marker's border) were painted out of the empty-mat picture and then came back as crowns. After Calibrate - which checks the mat is empty - the empty mat is now taken as it is. The marker is also followed if it moves, so it's never taken for a crown, and the mat keeps 5 mm off its edge and must match the mat's colour.
+- New camera checks: 'Camera too far' (fewer than 11 pixels per mm - the recording ran at 7.7, half the usual detail) and 'Too dark' (the marker's black and white come out grey: turn on the light).
+- Crowns found only by the second look (files from before the chosen dates) count as less sure and need twice the lead to be confirmed. When crowns keep coming from before the dates, a message says to choose dates that include those days.
+- Fixed: Start camera, Calibrate and Match crowns didn't pulse - the pulse was set up for the wrong kind of button. They now pulse clearly when they're the next step.
+- Fixed: the confidence text floated over the camera picture (and over the start text); it's gone - the meter only shows with a crown under the camera.
+- Every station is asked for the marker size once more (the window could be missed before); only that window marks it as done.
+- Photo mode: click 'Confidence' to sort the list (high first, low first, photo order); the crown details say 'File date' and no longer show the area; no text line under the case groups; the notice is two short lines.
+- A small version number bottom right. The left panel's last options always stay reachable.
+- REQUIREMENTS.md (in the program folder) lists every decision so far, with the checks run before each delivery.
+
 ## 2.10.0
 - Focus: Calibrate now focuses on the marker itself. It steps the camera's focus, measures how sharp the marker is at each step and keeps the sharpest - so the focus lands on the mat, not on a carpet or the room behind it, which autofocus sometimes picked. 'Lock focus and exposure' (Advanced, on) and 'Lock focus after Calibrate' are now one option. A camera whose focus can't be set keeps focusing by itself.
 - Live and training mode: the work surface is now the mat the marker lies on - grown from the area around the marker (just as smooth, similar brightness) - so a carpet, a desk or a wheel around the mat is ignored instead of read as a crown.
