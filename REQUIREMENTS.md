@@ -21,8 +21,14 @@ delivery against it, and add to it whenever a new decision is made. Newest decis
 - No default STL folder; it is remembered once chosen.
 - Never shrink or compress training pictures beyond JPEG quality 92 (crops at full resolution).
 
+## Updates
+- Releases are published from the GitHub workflow to a separate public repository holding only the finished program (zip), never the source code.
+- The program checks at start-up only; a pop-up offers the update (Update now / Later), optional.
+- Updating never touches the settings (or anything else in the user's folder).
+- The repository is never visible anywhere user-facing (screen, messages, changelog, audit).
+
 ## Rejected ideas (don't propose again)
-Turning crowns over as a routine step; collecting extra data from live mode; a set-up verdict at Calibrate; a measured marker-size step from the crowns; diagnostics zip; background STL preparation; station set-up export; session overview/export (shelved); pick-from-three / one-tap alternatives; the Oqcam API; a reference piece; a checkerboard; puck choosers / puck choice; a "Speed" option; shade matching as a main feature (it stays experimental).
+Turning crowns over as a routine step; collecting extra data from live mode; a set-up verdict at Calibrate; a measured marker-size step from the crowns; diagnostics zip; background STL preparation; station set-up export; session overview/export (shelved); a deeper tilt search for unsure crowns (tested: it helped look-alikes as much as the right files); pick-from-three / one-tap alternatives; the Oqcam API; a reference piece; a checkerboard; puck choosers / puck choice; a "Speed" option; shade matching as a main feature (it stays experimental).
 
 ## Screen and layout
 - No scroll bars where they aren't needed, never a sideways scroll bar; the left panel's last options must always be reachable.

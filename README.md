@@ -123,6 +123,12 @@ Lay the crowns on a plain, dark mat with the four markers on it. On a patterned 
 
 After the first tour the program asks for the size of one cut-out marker, measured with a ruler from dashed line to dashed line (38 mm when printed at 100 %). It can't be skipped: every crown is measured from the markers, and a marker printed with "Fit to page" is the most likely reason crowns don't match. The window has its own **Print markers** button for stations without markers yet. Change the size later under Advanced → Printed marker.
 
+## Updates
+
+At start-up each installed copy checks whether a newer version has been published and, if so, offers it in a pop-up (Update now / Later). Updating downloads the zip, closes the program, copies the new program files over the program folder and opens it again. Settings, the marker size, learned values and the outline cache are in the user's folder (%APPDATA%\CrownMatcher) and are never touched. Without internet nothing happens. Keep the program folder somewhere the user can write to (not Program Files).
+
+Publishing (admin, one-time set-up): releases go to a separate public repository that holds only the finished program. Create a fine-grained personal access token with "Contents: read and write" on that repository only, and add it to the source repository as the Actions secret RELEASES_TOKEN. Then every "Run workflow" (with Publish ticked) builds the program and publishes it as a release; the version number comes from crown_matcher_app.py, so each release needs a new version number.
+
 ## Starting up and the quick tour
 
 The program starts in photo mode with an empty photo box and reads nothing yet: STL files are read when you press **Match crowns** or **Start camera**. The first time each mode is opened, a short tour (up to three spotlights) shows where to start; **Skip** ends it, and **? → Quick tour** shows it again.

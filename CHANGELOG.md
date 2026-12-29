@@ -2,6 +2,11 @@
 
 Newest first. The same list is shown in the program under ? → Changelog.
 
+## 3.0.0
+- Updates: at start-up the program checks whether a newer version has been published. If so, a pop-up offers it - 'Update now' or 'Later'. Updating downloads the new version, closes the program, swaps in the new program files and opens it again. Settings, the marker size, everything learned and the prepared outlines are kept: they live in the user's own folder, not in the program folder. Without internet nothing happens.
+- Learned ranking (from 2.12.0): the program learns from every training batch - a model trained on all answered crowns chooses between each crown's closest candidates, and only ever changes which case is shown first.
+- New builds can be published straight from the GitHub workflow ('Publish' is ticked by default when running it), as a zip with only the finished program - no source code.
+
 ## 2.12.0
 - Crown Matcher now learns from the training data. A ranking model trained on every answered crown so far (399 crowns from 9 batches) chooses between each crown's closest candidates, using everything measured about them - outline difference, signature fit, boundary distance, overlap, size agreement, how likely the resting position is, the crown's height, cases with several crowns. Judged fairly (each batch by a model trained only on the other batches) it puts the right case first for 64-65 % of crowns instead of 62 %, and no batch did worse. It is retrained as new training batches come in.
 - Safety: the learned ranking only changes which case is shown first. Where it disagrees with the outline alone, the case is shown to be checked; it never makes anything automatic that wasn't before. In the replays no crown was confirmed wrongly. On the board photo (a phone photo, unlike the training pictures) 64 crowns were matched automatically instead of 69 - the others are shown to be checked.

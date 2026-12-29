@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-VERSION = "2.12.0"  # the interface checks it carries the same number
+VERSION = "3.0.0"  # the interface checks it carries the same number
 
 
 def _pick_and_exit():
@@ -56,6 +56,8 @@ import string
 import subprocess
 import tempfile
 import threading
+import urllib.request
+import base64
 import time
 import traceback
 import urllib.parse
@@ -1677,6 +1679,8 @@ class Handler(BaseHTTPRequestHandler):
                                             "elapsed": round(el, 1), "eta": eta,
                                             "error": JOB.error, "log": JOB.log[since:], "log_len": len(JOB.log),
                                             "notes": JOB.notes, "version": JOB.version})
+            if u.path == "/api/update":  # only says whether a newer version is out (no address shown)
+                return self._send(200, {"available": UPDATE.get("state") == "available", "version": UPDATE.get("version", "")})
             if u.path == "/api/prep":
                 return self._send(200, PREP.status())
             if u.path == "/api/result":
@@ -1840,6 +1844,8 @@ class Handler(BaseHTTPRequestHandler):
                 if LIVE.sess is None:
                     raise RuntimeError("Live mode isn't running.")
                 return self._send(200, LIVE.sess.confirm(body.get("entry"), body.get("file"), body.get("case"), bool(body.get("skip"))))
+            if u.path == "/api/update/install":
+                return self._send(200, install_update())
             if u.path == "/api/train/start":
                 train_start()
                 return self._send(200, {"ok": True})
@@ -1941,8 +1947,80 @@ def stop_old(info):
     return False
 
 
+# ---------------------------------------------------------------- updates
+# Where new versions are published (kept out of sight: never shown on screen or in messages).
+_UPDATE_SRC = "aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbS9yZXBvcy9EeW5kL2RpZ25pdGFzL3JlbGVhc2VzL2xhdGVzdA=="
+UPDATE = {"state": "idle"}
+
+
+def _version_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v))[:3]) or (0,)
+
+
+def check_for_update():
+    """At start-up only: is a newer version published? Quietly does nothing without internet, when
+    run from the Python files instead of the installed program, or on any problem."""
+    if not (getattr(sys, "frozen", False) or os.environ.get("CM_UPDATE_URL")):
+        return
+    try:
+        url = os.environ.get("CM_UPDATE_URL") or base64.b64decode(_UPDATE_SRC).decode()
+        req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "CrownMatcher"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            rel = json.loads(r.read().decode("utf-8"))
+        ver = str(rel.get("tag_name") or rel.get("name") or "").lstrip("vV ")
+        asset = next((a for a in rel.get("assets") or [] if str(a.get("name", "")).lower().endswith(".zip")), None)
+        if asset and _version_tuple(ver) > _version_tuple(VERSION):
+            UPDATE.update(state="available", version=ver, url=asset.get("browser_download_url"), size=int(asset.get("size") or 0))
+    except Exception:
+        UPDATE["state"] = "idle"
+
+
+def install_update():
+    """Download the new version, unpack it next to the settings and swap it in after the program
+    closes. Settings, learned values and the outline cache live in the user's own folder and are
+    never touched; only the program folder is replaced."""
+    if UPDATE.get("state") != "available":
+        raise RuntimeError("No update to install.")
+    work = DATA_DIR / "update"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True, exist_ok=True)
+    zpath = work / "new.zip"
+    UPDATE["state"] = "downloading"
+    req = urllib.request.Request(UPDATE["url"], headers={"User-Agent": "CrownMatcher", "Accept": "application/octet-stream"})
+    with urllib.request.urlopen(req, timeout=60) as r, open(zpath, "wb") as fh:
+        shutil.copyfileobj(r, fh, 1 << 20)
+    if UPDATE.get("size") and zpath.stat().st_size != UPDATE["size"]:
+        UPDATE["state"] = "available"
+        raise RuntimeError("The download was incomplete. Try again later.")
+    import zipfile
+    with zipfile.ZipFile(zpath) as z:
+        z.extractall(work / "new")
+    exe = next((q for q in (work / "new").rglob("Crown Matcher.exe")), None)
+    if exe is None:
+        UPDATE["state"] = "available"
+        raise RuntimeError("The new version could not be unpacked.")
+    new_dir = exe.parent
+    install_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(os.environ.get("CM_UPDATE_INSTALL_DIR", work / "installed"))
+    bat = work / "finish update.bat"
+    bat.write_text("\r\n".join([
+        "@echo off",
+        "title Crown Matcher update",
+        f'echo Updating Crown Matcher to {UPDATE["version"]} - one moment...',
+        ":wait",
+        f'tasklist /fi "PID eq {os.getpid()}" | find "{os.getpid()}" >nul && (timeout /t 1 /nobreak >nul & goto wait)',
+        f'robocopy "{new_dir}" "{install_dir}" /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul',
+        f'start "" "{install_dir / "Crown Matcher.exe"}"',
+        ""]), encoding="utf-8")
+    UPDATE["state"] = "restarting"
+    if os.name == "nt" and not os.environ.get("CM_UPDATE_DRYRUN"):
+        subprocess.Popen(["cmd", "/c", str(bat)], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0), close_fds=True)
+        threading.Timer(1.0, lambda: os._exit(0)).start()  # close so the files can be replaced
+    return {"restarting": True, "script": str(bat), "new": str(new_dir)}
+
+
 def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    threading.Thread(target=check_for_update, daemon=True).start()  # an optional pop-up if a newer version is out
     if os.name == "nt":
         with contextlib.suppress(Exception):
             import ctypes

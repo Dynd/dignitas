@@ -3,6 +3,11 @@
 name: Build Windows app
 on:
   workflow_dispatch:        # the "Run workflow" button on the Actions tab
+    inputs:
+      publish:
+        description: "Publish this build as a release, so every station offers the update at its next start"
+        type: boolean
+        default: true
   push:
     tags: ["v*"]
 permissions:
@@ -58,3 +63,26 @@ jobs:
           name: Crown-Matcher-Windows
           path: dist/Crown Matcher
           retention-days: 30
+      # Releases go to a separate, public repository that holds only the finished program (no source
+      # code). Needs a secret RELEASES_TOKEN: a fine-grained token with "Contents: read and write" on
+      # that repository only. Stations check it at start-up and offer the update.
+      - name: Read the version number
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path crown_matcher_app.py -Pattern '^VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Zip the program for the release
+        shell: pwsh
+        run: Compress-Archive -Path "dist\Crown Matcher" -DestinationPath "CrownMatcher-${{ steps.ver.outputs.version }}-windows.zip"
+      - name: Publish the release
+        if: ${{ github.event_name == 'push' || inputs.publish }}
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: Dynd/dignitas
+          token: ${{ secrets.RELEASES_TOKEN }}
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: Crown Matcher ${{ steps.ver.outputs.version }}
+          body: "Crown Matcher ${{ steps.ver.outputs.version }} for Windows. Unzip and start Crown Matcher.exe; installed copies offer this update at their next start."
+          files: CrownMatcher-${{ steps.ver.outputs.version }}-windows.zip
+          fail_on_unmatched_files: true
